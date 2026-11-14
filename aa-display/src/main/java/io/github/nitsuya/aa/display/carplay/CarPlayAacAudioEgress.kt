@@ -3,6 +3,7 @@ package io.github.nitsuya.aa.display.carplay
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.os.Process
 import android.util.Log
 import io.github.nitsuya.aa.display.CoreApi
 import io.github.nitsuya.aa.display.carplay.protocol.BinaryPlist
@@ -104,6 +105,13 @@ class CarPlayAacAudioEgress(
     }
 
     private fun encodeLoop() {
+        // Same process hosts GL compose / video encode / screen TCP. The supply side
+        // (ring → C2 → auQueue) must not lose cadence to that load — PCM pump / puller /
+        // system reader all run URGENT_AUDIO (EXECUTION.md §14.1); the AAC pair missed it.
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+        } catch (_: Throwable) {
+        }
         val encoder = AacEncoder(sampleRate, CHANNELS, BITRATE)
         if (!encoder.start()) {
             Log.e(CarPlayConsts.TAG, "AAC encoder start failed — no media audio")
@@ -181,6 +189,12 @@ class CarPlayAacAudioEgress(
     }
 
     private fun txLoop() {
+        // RTP pacer: a scheduling dip >20 ms must not land in the 21.3 ms cadence —
+        // the pacer and the supply run URGENT_AUDIO (see [encodeLoop]).
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+        } catch (_: Throwable) {
+        }
         val socket = CarPlayAccessoryNet.openUdp()
         txSocket = socket
         val target = InetSocketAddress(host, dataPort)
@@ -222,6 +236,12 @@ class CarPlayAacAudioEgress(
                         // Audi underruns on track-skip/pane-swap and would latch mixer mute.
                         val behindMs = -sleepNs / 1_000_000L
                         nextSendAt = System.nanoTime()
+                        // Drop-live with the clock snap (PCM pump semantics): the ring and
+                        // auQueue hold up to ~300 ms of stale content that would play
+                        // backwards after the snap. The hold-last-AU gap logic bridges the
+                        // refill; the HU is already past its 80 ms buffer at this lag.
+                        ring.clear()
+                        auQueue.clear()
                         realignCount.incrementAndGet()
                         peakBehindMs.updateAndGet { maxOf(it, behindMs) }
                         Log.i(
