@@ -5,11 +5,13 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.app.ActivityManager
 import android.media.MediaRecorder
 import android.os.Binder
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
+import io.github.nitsuya.aa.display.xposed.CoreManagerService
 import io.github.nitsuya.aa.display.xposed.util.log
 import io.github.nitsuya.aa.display.xposed.util.logDebug
 import java.util.concurrent.atomic.AtomicBoolean
@@ -51,6 +53,9 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object CarPlayAudioCapture {
     private const val TAG = "AAD_CarPlayAudioCap"
+
+    /** AADisplay app process — the only legitimate consumer of this tap. */
+    private const val APP_PACKAGE = "io.github.nitsuya.aa.display"
 
     private const val WATCHDOG_PERIOD_MS = 30_000L
     private const val PULL_TIMEOUT_MS = 5 * 60_000L
@@ -673,6 +678,20 @@ object CarPlayAudioCapture {
             }
             return
         }
+        // Zombie arm: the app process is gone (install update / force-stop / crash) and
+        // cannot revoke the oneway live bit — the tap would stay armed with no puller,
+        // dropping a full realtime stream every window forever. Tear down exactly as a
+        // session end (capture + phone mute + process boost + session policy).
+        if (!isAppProcessAlive()) {
+            log(TAG, "app process gone — tearing down as session end (zombie arm)")
+            try {
+                CoreManagerService.instance.reportCarPlaySessionLive(false)
+            } catch (e: Throwable) {
+                log(TAG, "zombie teardown via CoreManagerService failed — local disable", e)
+                setEnabled(false)
+            }
+            return
+        }
         if (System.currentTimeMillis() - lastPullMs.get() > PULL_TIMEOUT_MS) {
             // App TX may be stuck or projection died; never unmute while FGS
             // still desires capture — rebuild tap and keep phone mute.
@@ -718,6 +737,25 @@ object CarPlayAudioCapture {
                 "dropDelta=${dropDelta / 1024}KB muteThread=$muteAlive",
         )
         scheduleWatchdog(handler)
+    }
+
+    /**
+     * Zombie-arm guard: is the AADisplay app process still alive?
+     * Conservative: any query failure reports "alive" — a false teardown mid-session
+     * (mute + tap drop) is far worse than a few windows of zombie drain.
+     */
+    @Suppress("DEPRECATION")
+    private fun isAppProcessAlive(): Boolean {
+        val am = try {
+            appContext?.getSystemService(ActivityManager::class.java)
+        } catch (_: Throwable) {
+            return true
+        } ?: return true
+        return try {
+            am.runningAppProcesses?.any { it.processName == APP_PACKAGE } ?: true
+        } catch (_: Throwable) {
+            true
+        }
     }
 
     /** Silent-tap commentary + stuck-remotesubmix overflow recovery. */
