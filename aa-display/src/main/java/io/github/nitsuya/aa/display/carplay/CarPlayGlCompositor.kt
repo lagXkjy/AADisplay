@@ -39,7 +39,16 @@ import java.util.concurrent.atomic.AtomicReference
  * and starved the Canvas pump. Render owns the encoder Surface exclusively while attached —
  * [FrameEgressTee] must not [CarPlayVideoEncoder.encodeCanvas] the same surface.
  */
-class CarPlayGlCompositor {
+class CarPlayGlCompositor(
+    /**
+     * CarPlay host only: fully-static hold. While the composed output cannot have
+     * changed (no OES arrivals + unchanged chrome key), skip redraw + swapBuffers —
+     * the C2 encoder then produces no output, the screen RTP pauses, and the HU keeps
+     * the last decoded frame (audio RTP / control keep-alive stay independent). AAP
+     * keeps the legacy always-swap behavior (USB repeat history). Default off.
+     */
+    private val staticHold: Boolean = false,
+) {
     /** (targetFps, actualFps) after each 10 s window window. */
     var onRateReport: ((Int, Float) -> Unit)? = null
 
@@ -132,6 +141,13 @@ class CarPlayGlCompositor {
     private var contentWindowStart = 0L
     private var contentSlowWindows = 0
     private var contentFastWindows = 0
+
+    /** True while the pump is in fully-static hold (no frame presented to the encoder). */
+    @Volatile
+    private var staticHoldActive = false
+    private var staticTicks = 0
+
+    fun isStaticHold(): Boolean = staticHoldActive
 
     /**
      * Pending forced frames. Bumped from any thread on layout / encoder changes
@@ -606,11 +622,33 @@ class CarPlayGlCompositor {
         val key = buildChromeKey(hid)
         // Consume layout/encoder force tokens even though we always redraw below.
         val forced = forceFrames.getAndSet(0) > 0
+        // Fully-static detection: read arrival counters BEFORE [evaluateContentCadence]
+        // (its 2 s window evaluation resets them). No OES frame + unchanged chrome +
+        // no force token ⇒ the composite output is unchanged — safe to hold the buffer.
+        val staticFrame = !forced && key == lastChromeKey &&
+            oesPaneArrivals[0] == 0 && oesPaneArrivals[1] == 0
         // Content-cadence throttle (60→30 when VD apps produce slowly). Always redraw +
         // swap on each tick — EGL window surfaces are not BUFFER_PRESERVED, and
         // KEY_REPEAT_PREVIOUS_FRAME_AFTER previously starved HUs or flooded AAP USB.
         // Cheap wins stay: quiet HID pull + chrome dirty-region upload + tick interval.
         evaluateContentCadence(hid, key, forced)
+        if (staticHold && staticFrame) {
+            // Hold: no redraw, no swap. EGL back/front buffers keep the last frame
+            // (we never swap while holding, so the app-owned buffer is untouched);
+            // the encoder starves → no RTP video → HU keeps the last decoded frame.
+            // Any OES arrival / chrome key change / force token exits on the next tick.
+            staticTicks++
+            if (staticTicks == STATIC_HOLD_TICKS && !staticHoldActive) {
+                staticHoldActive = true
+                Log.i(CarPlayConsts.TAG, "static hold: encoder idle (no OES + static chrome ${staticTicks * (frameIntervalMs)}ms)")
+            }
+            return
+        }
+        if (staticHoldActive) {
+            staticHoldActive = false
+            Log.i(CarPlayConsts.TAG, "static hold released (content / chrome change after ${staticTicks} ticks)")
+        }
+        staticTicks = 0
         window.makeCurrent()
 
         GLES20.glViewport(0, 0, encodeWidth, encodeHeight)
@@ -1179,6 +1217,12 @@ class CarPlayGlCompositor {
         deliveredFrames.set(0)
         windowStart = now
         val eff = effectiveFps()
+        if (staticHold && staticHoldActive) {
+            // Hold ticks present nothing by design — report zero deficit so the session
+            // does not degrade supply (pressure tick interval) for an apparent starvation.
+            onRateReport?.invoke(eff, eff.toFloat())
+            return
+        }
         rateLogTick++
         if (rateLogTick % 3 == 0) {
             val extras = buildString {
@@ -1200,6 +1244,9 @@ class CarPlayGlCompositor {
         private const val RATE_WINDOW_MS = 10_000L
         /** Quiet-tick shell pull interval (60 fps → 5 Hz). Edge events catch up on the next pull. */
         private const val QUIET_PULL_TICKS = 12
+
+        /** Fully-static ticks before the pump stops presenting to the encoder (~0.5 s at 60). */
+        private const val STATIC_HOLD_TICKS = 30
 
         /** Live Host or AAP compositor — divider settle syncs pane buffers through this. */
         @Volatile

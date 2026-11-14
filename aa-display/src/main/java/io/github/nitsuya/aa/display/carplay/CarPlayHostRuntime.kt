@@ -165,7 +165,9 @@ object CarPlayHostRuntime {
             // Never use phone displayMetrics (360–480) — that fattened the divider gutter.
             val dpi = resolveEncodeDpi()
             val paneW = (w / 2).coerceAtLeast(16)
-            val gl = CarPlayGlCompositor()
+            // CarPlay host opts into fully-static hold (encoder idle while the composed
+            // frame cannot change). AAP keeps the legacy always-swap path.
+            val gl = CarPlayGlCompositor(staticHold = true)
             try {
                 gl.start(paneW, h, dpi)
             } catch (e: Throwable) {
