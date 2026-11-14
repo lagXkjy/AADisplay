@@ -200,7 +200,7 @@ internal object CarPlayChromePainter {
     }
     private val cursorFillPath = Path()
 
-    private const val HOTSPOT_X_DP = 4.04f
-    private const val HOTSPOT_Y_DP = 4.69f
-    private const val CURSOR_SIZE_DP = 24f
+    const val HOTSPOT_X_DP = 4.04f
+    const val HOTSPOT_Y_DP = 4.69f
+    const val CURSOR_SIZE_DP = 24f
 }

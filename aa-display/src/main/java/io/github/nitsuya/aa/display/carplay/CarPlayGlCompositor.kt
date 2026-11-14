@@ -84,6 +84,20 @@ class CarPlayGlCompositor(
     private var overlayTexId = 0
     private var overlayBitmap: Bitmap? = null
     /**
+     * HID cursor: own small texture + quad, NOT part of the overlay atlas. A moving tip
+     * used to change [ChromeKey] every tick → full 720p Canvas redraw + ~3.7 MB
+     * texImage2D; now only a ~16 KB sprite re-upload on ticks where the tip moved.
+     */
+    private var cursorTexId = 0
+    private var cursorBitmap: Bitmap? = null
+    private var cursorGpuSynced = false
+    private var lastCursorX = Int.MIN_VALUE
+    private var lastCursorY = Int.MIN_VALUE
+    private val cursorQuadBuffer: FloatBuffer = ByteBuffer
+        .allocateDirect(16 * 4)
+        .order(ByteOrder.nativeOrder())
+        .asFloatBuffer()
+    /**
      * True after the GPU overlay texture matches [overlayBitmap]. Cleared on GL recreate /
      * bitmap resize so the first chrome frame always uploads.
      */
@@ -502,6 +516,8 @@ class CarPlayGlCompositor(
             if (i == 0) primarySurfaceRef.set(surface) else secondarySurfaceRef.set(surface)
         }
         overlayTexId = GlUtil.createTexture2d()
+        cursorTexId = GlUtil.createTexture2d()
+        cursorGpuSynced = false
         chromeGpuSynced = false
         lastChromeKey = null
     }
@@ -563,8 +579,14 @@ class CarPlayGlCompositor(
             GLES20.glDeleteTextures(1, intArrayOf(overlayTexId), 0)
             overlayTexId = 0
         }
+        if (cursorTexId != 0) {
+            GLES20.glDeleteTextures(1, intArrayOf(cursorTexId), 0)
+            cursorTexId = 0
+        }
         overlayBitmap?.recycle()
         overlayBitmap = null
+        cursorBitmap?.recycle()
+        cursorBitmap = null
         chromeGpuSynced = false
         lastChromeKey = null
         if (oesProgram != 0) {
@@ -855,9 +877,6 @@ class CarPlayGlCompositor(
             imeLabel = CarPlayImeChip.label,
             ratioQ = (CarPlayInputBridge.primaryRatio * 1000f).toInt(),
             peelQ = if (hid.peelPreview) (hid.peelRatio * 1000f).toInt() else -1,
-            cursorVisible = hid.cursorVisible,
-            cursorX = if (hid.cursorVisible) hid.cursorX.toInt() else 0,
-            cursorY = if (hid.cursorVisible) hid.cursorY.toInt() else 0,
         )
     }
 
@@ -1012,15 +1031,8 @@ class CarPlayGlCompositor(
             if (showPicker) {
                 CarPlayAppPickerOverlay.draw(canvas, lw, lh)
             }
-            if (hid.cursorVisible) {
-                CarPlayChromePainter.drawHidCursor(
-                    canvas,
-                    hid.cursorX,
-                    hid.cursorY,
-                    densityDpi,
-                    hidCursorDrawable,
-                )
-            }
+            // HID cursor is NOT painted here — it is a separate small texture quad
+            // ([drawHidCursorLayer]) so tip movement does not dirty the full atlas.
             canvas.restore()
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexId)
             android.opengl.GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
@@ -1047,13 +1059,94 @@ class CarPlayGlCompositor(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         GLES20.glDisableVertexAttribArray(aPositionLoc2d)
         GLES20.glDisableVertexAttribArray(aTexCoordLoc2d)
+        // Cursor quad above the overlay (same identity tex matrix + flipped V coords).
+        if (hid.cursorVisible) {
+            drawHidCursorLayer(hid.cursorX, hid.cursorY, ox, oy)
+        }
         GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
     }
 
     /**
-     * Content signature for chrome dirty upload. Pixel-quantized cursor so subpixel HID
-     * noise does not force a full ARGB upload every tick while the tip is still.
+     * Phone BT mouse tip as its own small GL texture + quad. Re-uploads the ~16 KB
+     * sprite only on ticks where the quantized tip moved (or dpi / GL changed); a
+     * still cursor costs one quad draw. Tip is in content-local px; [ox]/[oy] map it
+     * into the encode frame (same space as the overlay).
+     */
+    private fun drawHidCursorLayer(cursorX: Float, cursorY: Float, ox: Int, oy: Int) {
+        val d = densityDpi.coerceAtLeast(160) / 160f
+        val sizePx = (CarPlayChromePainter.CURSOR_SIZE_DP * d).toInt().coerceAtLeast(1)
+        val qX = cursorX.toInt()
+        val qY = cursorY.toInt()
+        val moved = qX != lastCursorX || qY != lastCursorY
+        val bmp = ensureCursorBitmap(sizePx)
+        if (moved || !cursorGpuSynced) {
+            if (cursorTexId == 0) return
+            bmp.eraseColor(android.graphics.Color.TRANSPARENT)
+            CarPlayChromePainter.drawHidCursor(
+                Canvas(bmp),
+                CarPlayChromePainter.HOTSPOT_X_DP * d,
+                CarPlayChromePainter.HOTSPOT_Y_DP * d,
+                densityDpi,
+                hidCursorDrawable,
+            )
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, cursorTexId)
+            android.opengl.GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            lastCursorX = qX
+            lastCursorY = qY
+            cursorGpuSynced = true
+        }
+        if (!cursorGpuSynced) return
+
+        val tipX = ox + qX
+        val tipY = oy + qY
+        val left = tipX - CarPlayChromePainter.HOTSPOT_X_DP * d
+        val top = tipY - CarPlayChromePainter.HOTSPOT_Y_DP * d
+        val w = sizePx
+        val h = sizePx
+        // NDC in the full encode frame (mirrors [drawPane]; Y: buffer-top → NDC +1).
+        val nLeft = left / encodeWidth * 2f - 1f
+        val nRight = (left + w) / encodeWidth * 2f - 1f
+        val nTop = 1f - top / encodeHeight * 2f
+        val nBottom = 1f - (top + h) / encodeHeight * 2f
+        cursorQuadBuffer.rewind()
+        cursorQuadBuffer.put(nLeft).put(nBottom)
+        cursorQuadBuffer.put(nRight).put(nBottom)
+        cursorQuadBuffer.put(nLeft).put(nTop)
+        cursorQuadBuffer.put(nRight).put(nTop)
+        cursorQuadBuffer.position(0)
+        Matrix.setIdentityM(mvpMatrix, 0)
+        GLES20.glUseProgram(tex2dProgram)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, cursorTexId)
+        GLES20.glUniformMatrix4fv(uMvpLoc2d, 1, false, mvpMatrix, 0)
+        GLES20.glUniformMatrix4fv(uTexMatrixLoc2d, 1, false, identityTex, 0)
+        GLES20.glEnableVertexAttribArray(aPositionLoc2d)
+        GLES20.glVertexAttribPointer(aPositionLoc2d, 2, GLES20.GL_FLOAT, false, 8, cursorQuadBuffer)
+        overlayTexCoordBuffer.position(0)
+        GLES20.glEnableVertexAttribArray(aTexCoordLoc2d)
+        GLES20.glVertexAttribPointer(aTexCoordLoc2d, 2, GLES20.GL_FLOAT, false, 8, overlayTexCoordBuffer)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(aPositionLoc2d)
+        GLES20.glDisableVertexAttribArray(aTexCoordLoc2d)
+    }
+
+    private fun ensureCursorBitmap(sizePx: Int): Bitmap {
+        val existing = cursorBitmap
+        if (existing != null && !existing.isRecycled && existing.width == sizePx) {
+            return existing
+        }
+        existing?.recycle()
+        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888).also {
+            cursorBitmap = it
+        }
+        cursorGpuSynced = false
+        return bmp
+    }
+
+    /**
+     * Content signature for chrome dirty upload. The HID cursor is not part of it —
+     * tip movement redraws only the small cursor texture ([drawHidCursorLayer]), never
+     * the full overlay atlas.
      */
     private data class ChromeKey(
         val seam: Int,
@@ -1069,9 +1162,6 @@ class CarPlayGlCompositor(
         val imeLabel: String,
         val ratioQ: Int,
         val peelQ: Int,
-        val cursorVisible: Boolean,
-        val cursorX: Int,
-        val cursorY: Int,
     )
 
     private fun ensureOverlayBitmap(): Bitmap {
@@ -1085,6 +1175,7 @@ class CarPlayGlCompositor(
         }
         existing?.recycle()
         chromeGpuSynced = false
+        cursorGpuSynced = false
         lastChromeKey = null
         forceFrames.addAndGet(2)
         return Bitmap.createBitmap(encodeWidth, encodeHeight, Bitmap.Config.ARGB_8888).also {
