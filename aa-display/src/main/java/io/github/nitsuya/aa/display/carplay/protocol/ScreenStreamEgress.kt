@@ -2,13 +2,16 @@ package io.github.nitsuya.aa.display.carplay.protocol
 
 import android.util.Log
 import io.github.nitsuya.aa.display.carplay.CarPlayConsts
-import java.io.BufferedOutputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * AirPlay screen stream (type 110) over TCP [dataPort].
@@ -27,7 +30,12 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class ScreenStreamEgress private constructor(
     private val socket: Socket,
-    private val out: BufferedOutputStream,
+    /**
+     * Raw socket stream — no BufferedOutputStream. Every frame is flushed anyway, so a
+     * buffer only cost a full payload copy per frame (<64 KB P-frames) before the
+     * write; the raw stream writes header + payload in two calls, zero copies.
+     */
+    private val out: OutputStream,
     private val cryptor: ScreenChaChaCryptor?,
     /** Coded content size (matches SPS / encoder). */
     private val width: Int,
@@ -234,7 +242,7 @@ class ScreenStreamEgress private constructor(
                 )
                 ScreenStreamEgress(
                     socket,
-                    BufferedOutputStream(socket.getOutputStream(), 64 * 1024),
+                    socket.getOutputStream(),
                     cryptor,
                     width,
                     height,
@@ -376,9 +384,33 @@ class ScreenChaChaCryptor(
 ) {
     private val counter = AtomicLong(0)
 
+    // JCE Cipher construction is far costlier than re-init — create once and only
+    // `init` per frame (same pattern as CarPlayAudioEgress). The shared
+    // [ControlChannelCrypto.chachaSeal] used to `Cipher.getInstance` every video frame
+    // (30–60/s). Cipher is not thread-safe: all access under [lock] (drain loop is
+    // single-threaded today; the lock guards against future concurrent callers).
+    private val lock = Any()
+    private val keySpec = SecretKeySpec(key, "ChaCha20")
+    private val cipher: Cipher? = try {
+        Cipher.getInstance("ChaCha20-Poly1305")
+    } catch (e: Throwable) {
+        Log.e(CarPlayConsts.TAG, "screen ChaCha20-Poly1305 unavailable", e)
+        null
+    }
+
     fun seal(plaintext: ByteArray, headerAad: ByteArray): ByteArray? {
+        val c = cipher ?: return null
         val nonce = ControlChannelCrypto.nonceFromCounter(counter.getAndIncrement())
-        return ControlChannelCrypto.chachaSeal(key, nonce, headerAad, plaintext)
+        return synchronized(lock) {
+            try {
+                c.init(Cipher.ENCRYPT_MODE, keySpec, IvParameterSpec(nonce))
+                if (headerAad.isNotEmpty()) c.updateAAD(headerAad)
+                c.doFinal(plaintext)
+            } catch (e: Throwable) {
+                Log.e(CarPlayConsts.TAG, "screen ChaCha20-Poly1305 seal failed", e)
+                null
+            }
+        }
     }
 
     companion object {

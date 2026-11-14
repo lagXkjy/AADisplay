@@ -229,6 +229,16 @@ class AudioPullRing(
         val want = maxBytes.coerceIn(0, cap)
         if (want <= 0) return ByteArray(0)
         val out = ByteArray(want)
+        val n = readInto(out, timeoutMs)
+        return if (n == want) out else out.copyOf(n)
+    }
+
+    /**
+     * Reads up to [dst.size] bytes into the caller's reusable buffer — no allocation on
+     * the pacing / puller threads. Returns the number of bytes read (short on timeout).
+     */
+    fun readInto(dst: ByteArray, timeoutMs: Long = 16L): Int {
+        val want = dst.size.coerceIn(0, cap)
         var n = 0
         val deadline = System.nanoTime() + timeoutMs * 1_000_000L
         while (n < want) {
@@ -240,7 +250,7 @@ class AudioPullRing(
                     while (off < take) {
                         val c = minOf(take - off, cap - tail)
                         if (c <= 0) break
-                        System.arraycopy(buf, tail, out, n + off, c)
+                        System.arraycopy(buf, tail, dst, n + off, c)
                         tail = (tail + c) % cap
                         off += c
                     }
@@ -258,7 +268,7 @@ class AudioPullRing(
                 }
             }
         }
-        return if (n == want) out else out.copyOf(n)
+        return n
     }
 
     companion object {

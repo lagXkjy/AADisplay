@@ -330,6 +330,15 @@ object CoreManager : ICoreManager, DeathRecipient {
         }
     }
 
+    override fun hidShellSnapshot(): FloatArray {
+        return try {
+            getService()?.hidShellSnapshot() ?: FloatArray(0)
+        } catch (e: Throwable) {
+            Log.e(TAG, "hidShellSnapshot failed", e)
+            FloatArray(0)
+        }
+    }
+
     override fun reportEgressChannel(channel: Int) {
         try {
             getService()?.reportEgressChannel(channel)

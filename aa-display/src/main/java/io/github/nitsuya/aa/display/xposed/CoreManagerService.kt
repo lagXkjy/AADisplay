@@ -1044,6 +1044,21 @@ class CoreManagerService private constructor() : ICoreManager.Stub() {
 
     override fun drainHidShellTouches(): FloatArray = drainHidShellTouchesLocked()
 
+    /**
+     * One transaction carrying the [hidCursorOverlaySnapshot] (11 floats) plus the
+     * drained [drainHidShellTouches] triplets — the Host GL pull path used to pay
+     * two Binder round trips per active encode frame.
+     */
+    override fun hidShellSnapshot(): FloatArray {
+        val snap = hidCursorOverlaySnapshot()
+        val touches = drainHidShellTouchesLocked()
+        if (touches.isEmpty()) return snap
+        val out = FloatArray(snap.size + touches.size)
+        System.arraycopy(snap, 0, out, 0, snap.size)
+        System.arraycopy(touches, 0, out, snap.size, touches.size)
+        return out
+    }
+
     override fun reportEgressChannel(channel: Int) {
         val token = android.os.Binder.clearCallingIdentity()
         try {

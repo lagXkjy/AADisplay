@@ -130,6 +130,7 @@ class CarPlayAacAudioEgress(
         val accum = ByteArray(frameBytes)
         var accumLen = 0
         val pullCap = frameBytes * 2
+        val pullBuf = ByteArray(pullCap)
         try {
             while (running.get()) {
                 // Keep ~1–2 AUs ahead of the pacer; only nap when the queue is full.
@@ -138,22 +139,22 @@ class CarPlayAacAudioEgress(
                     continue
                 }
                 val lowWater = auQueue.size < TARGET_QUEUED_AUS
-                val got = try {
-                    ring.read(pullCap, 16)
+                val nPulled = try {
+                    ring.readInto(pullBuf, 16)
                 } catch (_: Throwable) {
-                    ByteArray(0)
+                    0
                 }
-                if (got.isEmpty()) {
+                if (nPulled == 0) {
                     // Empty capture: shorter nap when TX is already short on AUs.
                     if (lowWater) Thread.sleep(0, 500_000) else Thread.sleep(1)
                     continue
                 }
-                pulledBytes.addAndGet(got.size.toLong())
+                pulledBytes.addAndGet(nPulled.toLong())
                 var off = 0
-                while (off < got.size && running.get() && auQueue.size < MAX_QUEUED_AUS) {
+                while (off < nPulled && running.get() && auQueue.size < MAX_QUEUED_AUS) {
                     val need = frameBytes - accumLen
-                    val n = minOf(need, got.size - off)
-                    System.arraycopy(got, off, accum, accumLen, n)
+                    val n = minOf(need, nPulled - off)
+                    System.arraycopy(pullBuf, off, accum, accumLen, n)
                     accumLen += n
                     off += n
                     if (accumLen < frameBytes) break

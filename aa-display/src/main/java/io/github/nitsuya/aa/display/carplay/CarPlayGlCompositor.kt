@@ -1090,15 +1090,29 @@ class CarPlayGlCompositor {
      * replaces AaDisplayActivity's 16 ms poll of [CoreApi.getHidCursorOverlay]. Applies
      * live split/fullscreen into [CarPlayInputBridge] so phone HID chrome stays in sync
      * with VD sizes.
+     *
+     * Prefers the combined [CoreApi.hidShellSnapshot] (snapshot + drained shell touches
+     * in one round trip). A pre-reboot system_server stub lacks it — fall back to the
+     * legacy two-call path.
      */
     private fun pullHidShellState(): HidShellPull {
-        val s = runCatching { CoreApi.hidCursorOverlay }.getOrNull() ?: return HidShellPull()
-        drainAndDispatchHidShellTouches()
+        var snap: FloatArray
+        var shellTouches: FloatArray
+        val combined = runCatching { CoreApi.hidShellSnapshot() }.getOrNull()
+        if (combined != null && combined.size >= 11) {
+            snap = combined
+            shellTouches = if (combined.size > 11) combined.copyOfRange(11, combined.size) else FloatArray(0)
+        } else {
+            val s = runCatching { CoreApi.hidCursorOverlay }.getOrNull() ?: return HidShellPull()
+            snap = s
+            shellTouches = runCatching { CoreApi.drainHidShellTouches() }.getOrNull() ?: FloatArray(0)
+        }
+        dispatchHidShellTouches(shellTouches)
         val fingerChrome = CarPlayInputBridge.isChromeGestureActive()
-        if (!fingerChrome && s.size >= 11) {
+        if (!fingerChrome && snap.size >= 11) {
             // Allow 0..1 so HID divider edge-drag preview can pass MIN/MAX.
-            val ratio = s[9].coerceIn(0f, 1f)
-            val fs = s[10].toInt()
+            val ratio = snap[9].coerceIn(0f, 1f)
+            val fs = snap[10].toInt()
             if (CarPlayInputBridge.primaryRatio != ratio) {
                 CarPlayInputBridge.primaryRatio = ratio
             }
@@ -1106,43 +1120,42 @@ class CarPlayGlCompositor {
                 CarPlayInputBridge.fullscreenPane = fs
             }
         }
-        if (s.size >= 9 && s[8] != lastHidOpenRecentsSeq) {
-            lastHidOpenRecentsSeq = s[8]
+        if (snap.size >= 9 && snap[8] != lastHidOpenRecentsSeq) {
+            lastHidOpenRecentsSeq = snap[8]
             // Seq starts at 0; only open on a real bump from system_server.
-            if (s[8] > 0f) {
+            if (snap[8] > 0f) {
                 mainHandler.post { CarPlayRecentsOverlay.open() }
             }
         }
-        if (s.size >= 8 && s[6] != lastHidFlipSeq) {
-            lastHidFlipSeq = s[6]
-            val pane = s[7].toInt()
-            if (s[6] > 0f && SplitPane.isFullscreenPane(pane)) {
+        if (snap.size >= 8 && snap[6] != lastHidFlipSeq) {
+            lastHidFlipSeq = snap[6]
+            val pane = snap[7].toInt()
+            if (snap[6] > 0f && SplitPane.isFullscreenPane(pane)) {
                 CarPlayInputBridge.fullscreenPane = pane
             }
         }
-        val peel = s.size >= 6 && s[4] > 0.5f
+        val peel = snap.size >= 6 && snap[4] > 0.5f
         if (peel) {
             CarPlayInputBridge.peelPreviewActive = true
-            CarPlayInputBridge.primaryRatio = s[5].coerceIn(0f, 1f)
+            CarPlayInputBridge.primaryRatio = snap[5].coerceIn(0f, 1f)
         } else if (CarPlayInputBridge.peelPreviewActive && !fingerChrome) {
             // Clear HID-driven preview when system_server drops the bit; leave finger chrome alone.
             CarPlayInputBridge.peelPreviewActive = false
         }
         return HidShellPull(
-            cursorVisible = s.isNotEmpty() && s[0] > 0.5f,
-            cursorX = s.getOrElse(1) { 0f },
-            cursorY = s.getOrElse(2) { 0f },
+            cursorVisible = snap.isNotEmpty() && snap[0] > 0.5f,
+            cursorX = snap.getOrElse(1) { 0f },
+            cursorY = snap.getOrElse(2) { 0f },
             peelPreview = peel,
-            peelRatio = if (peel) s[5] else 0.5f,
+            peelRatio = if (peel) snap[5] else 0.5f,
         )
     }
 
     /**
      * Phone BT mouse → Host Recents / picker (replaces retired AaDisplay View inject).
-     * Drain on the GL thread; dispatch on main so overlay launch / dismiss stay ordered.
+     * Dispatch on main so overlay launch / dismiss stay ordered.
      */
-    private fun drainAndDispatchHidShellTouches() {
-        val touches = runCatching { CoreApi.drainHidShellTouches() }.getOrNull() ?: return
+    private fun dispatchHidShellTouches(touches: FloatArray) {
         if (touches.isEmpty()) return
         val copy = touches.copyOf()
         mainHandler.post {

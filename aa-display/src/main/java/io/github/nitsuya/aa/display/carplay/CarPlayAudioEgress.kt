@@ -11,7 +11,6 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.nio.ByteBuffer
 import java.util.Arrays
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -117,6 +116,12 @@ class CarPlayAudioEgress(
         val bytesPerPacket = framesPerPacket * profile.channels * 2
         val payload = ByteArray(bytesPerPacket)
         val cipher = Cipher.getInstance("ChaCha20-Poly1305")
+        val keySpec = SecretKeySpec(key, "ChaCha20")
+        // Packet size is fixed (RTP + s16 samples + Poly1305 tag + nonce) — one buffer
+        // for the session: the pacing thread must not allocate per packet.
+        val nonceBuf = ByteArray(12)
+        val datagram = ByteArray(12 + bytesPerPacket + 16 + 8)
+        val udp = DatagramPacket(datagram, 0, target)
         val aad = ByteArray(8)
         var packets = 0
         var pulledTotal = 0L
@@ -196,8 +201,8 @@ class CarPlayAudioEgress(
                 val timestamp = rtpTimestamp
                 rtpTimestamp = (rtpTimestamp + framesPerPacket) and 0x7fffffff
                 Arrays.fill(payload, 0.toByte())
-                val got = try {
-                    ring.read(payload.size, 20)
+                val n = try {
+                    ring.readInto(payload, 20)
                 } catch (e: Throwable) {
                     if (!pullFailLogged) {
                         pullFailLogged = true
@@ -207,11 +212,9 @@ class CarPlayAudioEgress(
                             e,
                         )
                     }
-                    ByteArray(0)
+                    0
                 }
-                val n = minOf(got.size, payload.size)
                 if (n > 0) {
-                    System.arraycopy(got, 0, payload, 0, n)
                     for (i in 0 until n / 2) {
                         val lo = payload[i * 2]
                         payload[i * 2] = payload[i * 2 + 1]
@@ -247,29 +250,24 @@ class CarPlayAudioEgress(
                 rtp[11] = (ssrc and 0xff).toByte()
 
                 System.arraycopy(rtp, 4, aad, 0, 8)
-                val nonce = ByteBuffer.allocate(12)
                 var nc = nonceCounter
                 for (i in 0 until 8) {
-                    nonce.put(4 + i, (nc and 0xff).toByte())
+                    nonceBuf[4 + i] = (nc and 0xff).toByte()
                     nc = nc ushr 8
                 }
                 nonceCounter++
-                cipher.init(
-                    Cipher.ENCRYPT_MODE,
-                    SecretKeySpec(key, "ChaCha20"),
-                    IvParameterSpec(nonce.array()),
-                )
+                cipher.init(Cipher.ENCRYPT_MODE, keySpec, IvParameterSpec(nonceBuf))
                 cipher.updateAAD(aad)
-                val sealed = cipher.doFinal(payload)
-
-                val datagram = ByteArray(12 + sealed.size + 8)
+                // In-place encrypt + tag-only final: same ciphertext||tag wire bytes as
+                // doFinal(payload), without a full-size allocation on the pacing thread.
+                cipher.update(payload)
+                val tag = cipher.doFinal()
                 System.arraycopy(rtp, 0, datagram, 0, 12)
-                System.arraycopy(sealed, 0, datagram, 12, sealed.size)
-                nonce.position(4)
-                for (i in 0 until 8) {
-                    datagram[12 + sealed.size + i] = nonce.get()
-                }
-                socket.send(DatagramPacket(datagram, datagram.size, target))
+                System.arraycopy(payload, 0, datagram, 12, bytesPerPacket)
+                System.arraycopy(tag, 0, datagram, 12 + bytesPerPacket, tag.size)
+                System.arraycopy(nonceBuf, 4, datagram, 12 + bytesPerPacket + tag.size, 8)
+                udp.length = datagram.size
+                socket.send(udp)
                 sequence = (sequence + 1) and 0xffff
                 packets++
                 if (packets <= 3 || packets % 500 == 0) {
@@ -293,7 +291,7 @@ class CarPlayAudioEgress(
                     val settleEnd = System.nanoTime() + HU_SETTLE_MS * 1_000_000L
                     while (running.get() && System.nanoTime() < settleEnd) {
                         try {
-                            ring.read(bytesPerPacket, 20)
+                            ring.readInto(payload, 20)
                         } catch (_: Throwable) {
                         }
                         Thread.sleep(PACKET_INTERVAL_MS)

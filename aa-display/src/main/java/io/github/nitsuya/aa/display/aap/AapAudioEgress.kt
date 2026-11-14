@@ -276,6 +276,7 @@ class AapAudioEgress {
     private fun pump(profile: Profile, channel: AudioChannel, flag: AtomicBoolean) {
         val framesPerPacket = (profile.sampleRate * PACKET_INTERVAL_MS / 1000L).toInt()
         val bytesPerPacket = framesPerPacket * profile.channels * 2
+        val scratch = ByteArray(bytesPerPacket)
         var packets = 0
         var pulledTotal = 0L
         var nextPacketAt = System.nanoTime()
@@ -298,16 +299,15 @@ class AapAudioEgress {
                 // Fresh buffer each packet: AudioChannel.sendData may queue the array without copy
                 // when offset headroom starts at 0 (see MediaSinkChannel.sendData).
                 val packet = ByteArray(10 + bytesPerPacket)
-                val got = try {
-                    profile.ring.read(bytesPerPacket, 20)
+                val n = try {
+                    profile.ring.readInto(scratch, 20)
                 } catch (e: Throwable) {
                     if (!pullFailLogged) {
                         pullFailLogged = true
                         Log.w(AapConsts.TAG, "pull ${profile.label} failed — silence", e)
                     }
-                    ByteArray(0)
+                    0
                 }
-                val n = minOf(got.size, bytesPerPacket)
                 if (n < bytesPerPacket && System.currentTimeMillis() - lastShortLogMs > 2_000L) {
                     // Short/empty read → the packet is silence-padded: the app ring ran dry
                     // (puller starvation or upstream drop). Throttled: this is the marker of a
@@ -322,7 +322,7 @@ class AapAudioEgress {
                     )
                 }
                 if (n > 0) {
-                    System.arraycopy(got, 0, packet, 10, n)
+                    System.arraycopy(scratch, 0, packet, 10, n)
                     pulledTotal += n
                 }
                 val tsUs = System.nanoTime() / 1_000L

@@ -219,4 +219,12 @@ interface ICoreManager {
      * system_server reload (reboot).
      */
     void armCarAccessoryWifi(String ssid, String passphrase);
+
+    /**
+     * [getHidCursorOverlay] snapshot (11 floats) followed by the flat
+     * [drainHidShellTouches] triplets in one round trip — the Host GL pump pays
+     * one Binder transaction per active encode frame instead of two.
+     * Appended at end for Stub ordinals; requires system_server reload (reboot).
+     */
+    float[] hidShellSnapshot();
 }
