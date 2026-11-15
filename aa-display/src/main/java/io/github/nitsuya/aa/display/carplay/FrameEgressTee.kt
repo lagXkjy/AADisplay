@@ -1,6 +1,7 @@
 package io.github.nitsuya.aa.display.carplay
 
 import android.graphics.Bitmap
+import androidx.core.graphics.createBitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -142,7 +143,7 @@ class FrameEgressTee {
             }
         } else {
             val b = outBitmap.get()?.takeIf { it.width == width && it.height == height && !it.isRecycled }
-                ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { outBitmap.set(it) }
+                ?: createBitmap(width, height, Bitmap.Config.ARGB_8888).also { outBitmap.set(it) }
             drawTestPattern(Canvas(b))
             val reusable = b === outBitmap.get()
             try {

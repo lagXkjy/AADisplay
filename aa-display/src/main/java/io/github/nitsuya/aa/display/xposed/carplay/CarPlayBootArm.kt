@@ -7,7 +7,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -94,12 +93,7 @@ object CarPlayBootArm {
             addAction(Intent.ACTION_PACKAGE_REPLACED)
         }
         try {
-            if (Build.VERSION.SDK_INT >= 33) {
-                app.registerReceiver(rx, filter, Context.RECEIVER_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                app.registerReceiver(rx, filter)
-            }
+            app.registerReceiver(rx, filter, Context.RECEIVER_EXPORTED)
             log(TAG, "installed")
         } catch (e: Throwable) {
             receiver = null

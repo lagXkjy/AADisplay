@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.ParcelUuid
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import net.prototux.aare.aap.AapLog
@@ -22,9 +21,8 @@ import net.prototux.aare.aap.AapLog
  * Devices whose services are unknown, or that did not list Android Auto when they were paired,
  * get one SDP query per process so a head unit that enabled wireless later is still found.
  *
- * Use [register]/[unregister] from a running (foreground) service, or declare a manifest receiver
- * for [ACTIONS] and call [headUnitIn] from it: ACL_CONNECTED and ACTION_UUID are among the
- * implicit broadcasts still delivered to manifest receivers.
+ * Use [register]/[unregister] from a running (foreground) service: ACL_CONNECTED and
+ * ACTION_UUID are among the implicit broadcasts still delivered to manifest receivers.
  */
 @SuppressLint("MissingPermission") // register() checks BLUETOOTH_CONNECT
 class WirelessAutoStarter(
@@ -91,25 +89,6 @@ class WirelessAutoStarter(
             BluetoothDevice.ACTION_ACL_DISCONNECTED,
             BluetoothDevice.ACTION_UUID,
         )
-
-        /**
-         * For a manifest-declared receiver: the head unit [intent] (one of [ACTIONS]) is about, or
-         * null. Uses the services Android has cached, or those carried by ACTION_UUID.
-         */
-        @SuppressLint("MissingPermission")
-        fun headUnitIn(intent: Intent): BluetoothDevice? {
-            val device = deviceOf(intent) ?: return null
-            return when (intent.action) {
-                BluetoothDevice.ACTION_ACL_CONNECTED ->
-                    device.takeIf { it.bondState == BluetoothDevice.BOND_BONDED && WirelessConnector.isHeadUnit(it) }
-                BluetoothDevice.ACTION_UUID -> {
-                    val uuids = IntentCompat.getParcelableArrayExtra(intent, BluetoothDevice.EXTRA_UUID, ParcelUuid::class.java)
-                        ?.filterIsInstance<ParcelUuid>()?.toTypedArray()
-                    device.takeIf { WirelessConnector.hasAaUuid(uuids) || WirelessConnector.isHeadUnit(it) }
-                }
-                else -> null
-            }
-        }
 
         private fun deviceOf(intent: Intent): BluetoothDevice? =
             IntentCompat.getParcelableExtra(intent, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)

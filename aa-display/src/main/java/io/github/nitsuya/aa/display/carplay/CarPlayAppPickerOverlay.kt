@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withClip
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
@@ -197,42 +199,41 @@ object CarPlayAppPickerOverlay {
         val maxScroll = max(0f, contentH - viewport)
         scrollY = scrollY.coerceIn(0f, maxScroll)
 
-        val save = canvas.save()
-        canvas.clipRect(0f, gridTop, w.toFloat(), gridBottom)
-        var y = gridTop - scrollY
-        var col = 0
-        val cellW = (w - padX * 2f) / COLS
-        val iconSize = cellH * ICON_FRAC
-        headerPaint.textSize = h * HEADER_SIZE
-        labelPaint.textSize = h * LABEL_SIZE
+        canvas.withClip(0f, gridTop, w.toFloat(), gridBottom) {
+          var y = gridTop - scrollY
+          var col = 0
+          val cellW = (w - padX * 2f) / COLS
+          val iconSize = cellH * ICON_FRAC
+          headerPaint.textSize = h * HEADER_SIZE
+          labelPaint.textSize = h * LABEL_SIZE
 
-        for (row in rows) {
-            when (row) {
-                is Row.Header -> {
-                    if (col != 0) {
-                        y += cellH
-                        col = 0
-                    }
-                    if (y + headerH >= gridTop && y <= gridBottom) {
-                        canvas.drawText(row.title, padX, y + headerH * 0.72f, headerPaint)
-                    }
-                    y += headerH
-                }
-                is Row.App -> {
-                    val cx = padX + col * cellW + cellW / 2f
-                    val top = y
-                    if (top + cellH >= gridTop && top <= gridBottom) {
-                        drawAppCell(canvas, row, cx, top, cellH, iconSize)
-                    }
-                    col++
-                    if (col >= COLS) {
-                        col = 0
-                        y += cellH
-                    }
-                }
-            }
+          for (row in rows) {
+              when (row) {
+                  is Row.Header -> {
+                      if (col != 0) {
+                          y += cellH
+                          col = 0
+                      }
+                      if (y + headerH >= gridTop && y <= gridBottom) {
+                          canvas.drawText(row.title, padX, y + headerH * 0.72f, headerPaint)
+                      }
+                      y += headerH
+                  }
+                  is Row.App -> {
+                      val cx = padX + col * cellW + cellW / 2f
+                      val top = y
+                      if (top + cellH >= gridTop && top <= gridBottom) {
+                          drawAppCell(canvas, row, cx, top, cellH, iconSize)
+                      }
+                      col++
+                      if (col >= COLS) {
+                          col = 0
+                          y += cellH
+                      }
+                  }
+              }
+          }
         }
-        canvas.restoreToCount(save)
 
         val closeL = padX
         val closeR = w - padX
@@ -488,7 +489,7 @@ object CarPlayAppPickerOverlay {
                     else Bitmap.createScaledBitmap(b, size, size, true)
                 }
                 else -> {
-                    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                    val bmp = createBitmap(size, size, Bitmap.Config.ARGB_8888)
                     val c = Canvas(bmp)
                     drawable.setBounds(0, 0, size, size)
                     drawable.draw(c)
@@ -498,7 +499,7 @@ object CarPlayAppPickerOverlay {
         } catch (_: Throwable) {
             return null
         }
-        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val out = createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val shader = BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)

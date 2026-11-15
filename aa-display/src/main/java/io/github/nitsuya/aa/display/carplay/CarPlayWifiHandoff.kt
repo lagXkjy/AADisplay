@@ -178,7 +178,7 @@ class CarPlayWifiHandoff(context: Context) {
      * Keep a local-only specifier [NetworkCallback] registered for the whole CP
      * session so the framework cannot mark the AP UNWANTED and tear TCP mid-stream.
      *
-     * Never [switchToListenHold] after a Specifier join: unregistering the
+     * Never switch to a plain listen-hold after a Specifier join: unregistering the
      * Specifier callback drops L2 immediately on some OEMs (dial then sees
      * "accessory Wi-Fi Network not bound" forever).
      */
@@ -380,22 +380,6 @@ class CarPlayWifiHandoff(context: Context) {
             pendingSsid.set(null)
             fireReady()
         }
-    }
-
-    /**
-     * Saved STA (INTERNET, mMatchLocalOnlySpecifiers=false) cannot satisfy a
-     * local-only specifier. A listen callback observes onLost without owning
-     * the association, so unregister does not tear the link down.
-     */
-    private fun switchToListenHold(ssid: String) {
-        if (callbackRef.get() != null && !callbackIsSpecifier.get()) {
-            holding.set(true)
-            return
-        }
-        if (callbackIsSpecifier.get()) {
-            releaseCallbacksOnly()
-        }
-        armAssociationListen(ssid)
     }
 
     @SuppressLint("MissingPermission")

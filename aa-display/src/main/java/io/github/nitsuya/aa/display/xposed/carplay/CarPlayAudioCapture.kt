@@ -62,6 +62,11 @@ object CarPlayAudioCapture {
     /** Floor between projection-stop / pull-stall rearms while session still desired. */
     private const val REARM_MIN_GAP_MS = 8_000L
     /**
+     * Max consecutive watchdog windows of a dead / stalled media reader before
+     * giving up on rearm (a fundamentally broken tap must not rebuild every 30 s).
+     */
+    private const val READER_DEAD_REARM_MAX = 3
+    /**
      * remote-submix overflow over one watchdog window that triggers a force rearm
      * to rebuild the stuck tap (~50 KB ≈ 260 ms of stereo PCM @ 48 kHz).
      */
@@ -106,10 +111,20 @@ object CarPlayAudioCapture {
     private var speechReaderThread: Thread? = null
     @Volatile private var mediaMode: String = "none"
     @Volatile private var speechMode: String = "none"
-    private var totalMediaPulled = 0L
-    private var totalSpeechPulled = 0L
+    /** Diagnostic counters; multiple Binder pull threads may bump them concurrently. */
+    private val totalMediaPulled = AtomicLong(0)
+    private val totalSpeechPulled = AtomicLong(0)
     /** Peak |s16| seen by media reader since arm (0 ⇒ likely muted tap). */
     private val mediaPcmPeak = AtomicInteger(0)
+    /**
+     * Media reader bytes written since arm. A healthy remotesubmix tap always pumps
+     * (silence included), so a zero-write window means the reader is dead or blocked.
+     */
+    private val mediaWrittenBytes = AtomicLong(0)
+    /** Previous watchdog window's [mediaWrittenBytes] snapshot (delta ⇒ window writes). */
+    private val lastMediaWritten = AtomicLong(0)
+    /** Consecutive stalled windows — caps the re-arm storm on a broken tap. */
+    private val readerDeadStreak = AtomicInteger(0)
 
     fun install(context: Context) {
         synchronized(opLock) {
@@ -296,13 +311,18 @@ object CarPlayAudioCapture {
         }
     }
 
-    /** Reset per-session counters; keep mute tiers held from a prior arm across rearm. */
+    /** Reset per-session counters; keep mute tiers held from a prior arm across rearm.
+     *  [readerDeadStreak] deliberately NOT reset here: a keep-mute rearm must keep
+     *  counting consecutive dead-tap episodes (reset in [disableLocked] restoreAudio
+     *  and on a healthy watchdog window) or the re-arm cap could never be reached. */
     private fun pruneArmingStateLocked() {
         mediaRing.clear()
         speechRing.clear()
-        totalMediaPulled = 0L
-        totalSpeechPulled = 0L
+        totalMediaPulled.set(0)
+        totalSpeechPulled.set(0)
         mediaPcmPeak.set(0)
+        mediaWrittenBytes.set(0)
+        lastMediaWritten.set(0)
         lastWatchdogDropMedia.set(0L)
         mute?.pruneUnheldState()
     }
@@ -413,14 +433,16 @@ object CarPlayAudioCapture {
         captureHandler = null
         armed.set(false)
         if (restoreAudio) {
-            // Stop enforce thread, restore held mute, drop saved volumes.
+            // Session end: stop enforce thread, restore held mute, drop saved volumes,
+            // and reset the reader-dead rearm streak for the next session.
+            readerDeadStreak.set(0)
             mute?.teardown()
         }
         // else: keep mute + saved volumes; mute enforce thread stays for playback-capture
         log(
             TAG,
             "disarmed: media=$mediaMode speech=$speechMode restoreAudio=$restoreAudio " +
-                "pulledMedia=${totalMediaPulled / 1024}KB pulledSpeech=${totalSpeechPulled / 1024}KB " +
+                "pulledMedia=${totalMediaPulled.get() / 1024}KB pulledSpeech=${totalSpeechPulled.get() / 1024}KB " +
                 "dropMedia=${mediaRing.dropped / 1024}KB dropSpeech=${speechRing.dropped / 1024}KB",
         )
         mediaMode = "none"
@@ -522,6 +544,7 @@ object CarPlayAudioCapture {
                         val chunk = if (len == buf.size) buf else buf.copyOf(len)
                         mediaRing.write(chunk)
                         written += len
+                        mediaWrittenBytes.addAndGet(len.toLong())
                         var peak = 0
                         var i = 0
                         while (i + 1 < len) {
@@ -648,7 +671,7 @@ object CarPlayAudioCapture {
         if (!armed.get()) return ByteArray(0)
         lastPullMs.set(System.currentTimeMillis())
         val out = mediaRing.pull(maxBytes)
-        totalMediaPulled += out.size
+        totalMediaPulled.addAndGet(out.size.toLong())
         return out
     }
 
@@ -657,7 +680,7 @@ object CarPlayAudioCapture {
         if (!armed.get()) return ByteArray(0)
         lastPullMs.set(System.currentTimeMillis())
         val out = speechRing.pull(maxBytes)
-        totalSpeechPulled += out.size
+        totalSpeechPulled.addAndGet(out.size.toLong())
         return out
     }
 
@@ -716,6 +739,34 @@ object CarPlayAudioCapture {
             }
             return
         }
+        // Stuck media reader (read error / blocked read): the tap is armed and the app
+        // keeps pulling, so neither the pull-timeout nor the drop-overflow recovery
+        // fires — without this, the car hears silence until FGS tearDown. A healthy
+        // remotesubmix tap always pumps bytes (silence included), so a dead reader
+        // thread or a full window of zero writes means a dead tap: force rearm rebuilds
+        // reader + ring. Bounded by [READER_DEAD_REARM_MAX] on a fundamentally broken tap.
+        val readerAlive = mediaReaderThread?.isAlive == true
+        val writtenNow = mediaWrittenBytes.get()
+        val windowWritten = writtenNow - lastMediaWritten.getAndSet(writtenNow)
+        if (!readerAlive || windowWritten <= 0L) {
+            val streak = readerDeadStreak.incrementAndGet()
+            if (streak <= READER_DEAD_REARM_MAX) {
+                log(
+                    TAG,
+                    "watchdog: media reader stalled (alive=$readerAlive window=${windowWritten / 1024}KB " +
+                        "streak=$streak) — force rearm",
+                )
+                scheduleRearm("reader-dead", force = true)
+                // Rearm may quit this handler; if still alive, keep ticking.
+                if (desired.get() && captureHandler === handler) {
+                    scheduleWatchdog(handler)
+                }
+                return
+            }
+            log(TAG, "watchdog: media reader still stalled (streak=$streak) — rearm exhausted")
+        } else {
+            readerDeadStreak.set(0)
+        }
         // Revive sticky-mute if One UI killed / deadlocked the enforce thread.
         if (mediaMode == "playback-capture") {
             synchronized(opLock) {
@@ -732,7 +783,7 @@ object CarPlayAudioCapture {
         log(
             TAG,
             "watchdog media=$mediaMode speech=$speechMode desired=true " +
-                "pulledMedia=${totalMediaPulled / 1024}KB pulledSpeech=${totalSpeechPulled / 1024}KB " +
+                "pulledMedia=${totalMediaPulled.get() / 1024}KB pulledSpeech=${totalSpeechPulled.get() / 1024}KB " +
                 "pcmPeak=$peak dropMedia=${dropNow / 1024}KB " +
                 "dropDelta=${dropDelta / 1024}KB muteThread=$muteAlive",
         )
@@ -760,7 +811,7 @@ object CarPlayAudioCapture {
 
     /** Silent-tap commentary + stuck-remotesubmix overflow recovery. */
     private fun watchdogDiagnose(peak: Int, dropDelta: Long) {
-        if (peak == 0 && totalMediaPulled > 0L &&
+        if (peak == 0 && totalMediaPulled.get() > 0L &&
             (mediaMode == "remote-submix" || mediaMode == "playback-capture")
         ) {
             log(
@@ -774,7 +825,7 @@ object CarPlayAudioCapture {
         // repeats and the cleared ring resets dropDelta.
         if (mediaMode == "remote-submix" &&
             dropDelta >= REMOTE_SUBMIX_DROP_REARM_BYTES &&
-            totalMediaPulled > 0L
+            totalMediaPulled.get() > 0L
         ) {
             log(
                 TAG,

@@ -50,9 +50,9 @@ internal object CarPlayAudioFormats {
     const val SPEECH_READ_BYTES = 640 // 20 ms @ 16 kHz mono s16
 
     /**
-     * RENDER media usages that never trip CAPTURE_VOICE_COMMUNICATION_OUTPUT.
-     * Voice/call usages are appended only when that permission is granted
-     * (see [CarPlayAudioPolicy.mediaCaptureUsagesForRender]).
+     * Media usages that never trip CAPTURE_VOICE_COMMUNICATION_OUTPUT; the voice/call
+     * subset ([MEDIA_CAPTURE_USAGES_VOICE]) needs that grant, which Samsung
+     * system_server does not hold.
      */
     val MEDIA_CAPTURE_USAGES_BASE = intArrayOf(
         AudioAttributes.USAGE_MEDIA,
@@ -70,7 +70,7 @@ internal object CarPlayAudioFormats {
         AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING,
     )
 
-    /** Full list for logging / mute commentary; RENDER may use a subset. */
+    /** Full list for logging / mute commentary (the voice subset included). */
     val MEDIA_CAPTURE_USAGES = MEDIA_CAPTURE_USAGES_BASE + MEDIA_CAPTURE_USAGES_VOICE
 
     /** Nav / assistant on the 16 kHz speech CarPlay stream (DiPlay; skipped on MIB3). */

@@ -1,6 +1,7 @@
 package io.github.nitsuya.aa.display.carplay
 
 import android.graphics.Canvas
+import androidx.core.graphics.withTranslation
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -169,23 +170,22 @@ internal object CarPlayChromePainter {
         val size = CURSOR_SIZE_DP * d
         val hotX = HOTSPOT_X_DP * d
         val hotY = HOTSPOT_Y_DP * d
-        canvas.save()
-        canvas.translate(tipX - hotX, tipY - hotY)
-        if (cursorDrawable != null) {
-            val px = size.toInt().coerceAtLeast(1)
-            cursorDrawable.setBounds(0, 0, px, px)
-            cursorDrawable.draw(canvas)
-        } else {
-            cursorFillPath.reset()
-            cursorFillPath.moveTo(0f, 0f)
-            cursorFillPath.lineTo(size * 0.72f, size * 0.28f)
-            cursorFillPath.lineTo(size * 0.38f, size * 0.38f)
-            cursorFillPath.lineTo(size * 0.28f, size * 0.72f)
-            cursorFillPath.close()
-            canvas.drawPath(cursorFillPath, cursorFill)
-            canvas.drawPath(cursorFillPath, cursorStroke.apply { strokeWidth = 1.15f * d })
+        canvas.withTranslation(tipX - hotX, tipY - hotY) {
+          if (cursorDrawable != null) {
+              val px = size.toInt().coerceAtLeast(1)
+              cursorDrawable.setBounds(0, 0, px, px)
+              cursorDrawable.draw(canvas)
+          } else {
+              cursorFillPath.reset()
+              cursorFillPath.moveTo(0f, 0f)
+              cursorFillPath.lineTo(size * 0.72f, size * 0.28f)
+              cursorFillPath.lineTo(size * 0.38f, size * 0.38f)
+              cursorFillPath.lineTo(size * 0.28f, size * 0.72f)
+              cursorFillPath.close()
+              canvas.drawPath(cursorFillPath, cursorFill)
+              canvas.drawPath(cursorFillPath, cursorStroke.apply { strokeWidth = 1.15f * d })
+          }
         }
-        canvas.restore()
     }
 
     private val cursorFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {

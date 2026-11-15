@@ -14,7 +14,6 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -199,8 +198,16 @@ class CarPlayAacAudioEgress(
         txSocket = socket
         val target = InetSocketAddress(host, dataPort)
         val cipher = Cipher.getInstance("ChaCha20-Poly1305")
+        // Session buffers: the pacing thread must not allocate per packet (the PCM
+        // egress holds the same invariant — the only remaining per-packet allocation
+        // is the 16-byte tag from doFinal()).
         val rtp = ByteArray(12)
         val aad = ByteArray(8)
+        val nonceBuf = ByteArray(12) // bytes 0..3 stay zero; 4..11 = LE counter
+        val payloadBuf = ByteArray(MAX_AU)
+        val datagram = ByteArray(12 + MAX_AU + 16 + 8)
+        val udp = DatagramPacket(datagram, 0, target)
+        val keySpec = SecretKeySpec(key, "ChaCha20")
         var sequence = 0
         // CSM increments before first seal → first nonce counter = 1.
         var nonceCounter = 1L
@@ -288,12 +295,20 @@ class CarPlayAacAudioEgress(
                     }
                 }
 
-                var payload = stripAdtsIfPresent(au)
-                if (payload.size > MAX_AU) {
-                    Log.w(CarPlayConsts.TAG, "AAC AU too large ${payload.size}B — drop")
+                // MediaCodec sometimes prepends a 7/9-byte ADTS header; CarPlay wants raw AAC.
+                val hdr = adtsHeaderBytes(au)
+                val auLen = au.size - hdr
+                if (auLen <= 0 || auLen > MAX_AU) {
+                    Log.w(
+                        CarPlayConsts.TAG,
+                        "AAC AU invalid ${au.size}B (hdr=$hdr) — drop",
+                    )
                     nextSendAt += frameNs
                     continue
                 }
+                // Copy (never in-place-encrypt [au]): it is retained as lastRealAu /
+                // silenceAu for later hold re-sends.
+                System.arraycopy(au, hdr, payloadBuf, 0, auLen)
                 val ts = rtpTimestamp
                 rtpTimestamp = (rtpTimestamp + SAMPLES_PER_FRAME) and 0x7fffffff
                 rtp[0] = 0x80.toByte()
@@ -309,35 +324,39 @@ class CarPlayAacAudioEgress(
                 rtp[10] = (0).toByte()
                 rtp[11] = (0).toByte()
                 System.arraycopy(rtp, 4, aad, 0, 8)
-                val nonce = ByteBuffer.allocate(12)
+                // Periodic + first hold of a streak + every silence (silence is rarer).
+                // Captured pre-encrypt: the in-place update overwrites the plaintext below.
+                val logGap = usedSilence || (usedHold && consecutiveGapFrames == 1)
+                val doLog = packets + 1 <= 5 || (packets + 1) % 500 == 0 || logGap
+                var head = ""
+                if (doLog) {
+                    for (i in 0 until minOf(4, auLen)) {
+                        head += "%02x".format(payloadBuf[i].toInt() and 0xff)
+                    }
+                }
                 var nc = nonceCounter
                 for (i in 0 until 8) {
-                    nonce.put(4 + i, (nc and 0xff).toByte())
+                    nonceBuf[4 + i] = (nc and 0xff).toByte()
                     nc = nc ushr 8
                 }
                 nonceCounter++
-                cipher.init(
-                    Cipher.ENCRYPT_MODE,
-                    SecretKeySpec(key, "ChaCha20"),
-                    IvParameterSpec(nonce.array()),
-                )
+                cipher.init(Cipher.ENCRYPT_MODE, keySpec, IvParameterSpec(nonceBuf))
                 cipher.updateAAD(aad)
-                val sealed = cipher.doFinal(payload)
-                val datagram = ByteArray(12 + sealed.size + 8)
+                // In-place encrypt + tag-only final: same ciphertext||tag wire bytes as
+                // doFinal(payload), without a payload-size allocation on the pacer.
+                cipher.update(payloadBuf, 0, auLen)
+                val tag = cipher.doFinal()
+                val wireLen = 12 + auLen + tag.size + 8
                 System.arraycopy(rtp, 0, datagram, 0, 12)
-                System.arraycopy(sealed, 0, datagram, 12, sealed.size)
-                nonce.position(4)
-                for (i in 0 until 8) {
-                    datagram[12 + sealed.size + i] = nonce.get()
-                }
-                socket.send(DatagramPacket(datagram, datagram.size, target))
+                System.arraycopy(payloadBuf, 0, datagram, 12, auLen)
+                System.arraycopy(tag, 0, datagram, 12 + auLen, tag.size)
+                System.arraycopy(nonceBuf, 4, datagram, 12 + auLen + tag.size, 8)
+                udp.length = wireLen
+                socket.send(udp)
                 sequence = (sequence + 1) and 0xffff
                 packets++
                 nextSendAt += frameNs
-                // Periodic + first hold of a streak + every silence (silence is rarer).
-                val logGap = usedSilence || (usedHold && consecutiveGapFrames == 1)
-                if (packets <= 5 || packets % 500 == 0 || logGap) {
-                    val head = payload.take(4).joinToString("") { "%02x".format(it) }
+                if (doLog) {
                     val gapTag = when {
                         usedSilence -> " (silence)"
                         usedHold -> " (hold)"
@@ -345,8 +364,8 @@ class CarPlayAacAudioEgress(
                     }
                     Log.i(
                         CarPlayConsts.TAG,
-                        "CarPlay AAC packet=$packets au=${payload.size}B " +
-                            "wire=${datagram.size}B ts=$ts head=$head " +
+                        "CarPlay AAC packet=$packets au=$auLen B " +
+                            "wire=$wireLen B ts=$ts head=$head " +
                             "pulled=${pulledBytes.get() / 1024}KB q=${auQueue.size} " +
                             "hold=${holdSends.get()} silence=${silenceSends.get()} " +
                             "realign=${realignCount.get()} peakBehindMs=${peakBehindMs.get()}" +
@@ -371,16 +390,19 @@ class CarPlayAacAudioEgress(
         }
     }
 
-    /** MediaCodec sometimes prepends a 7/9-byte ADTS header; CarPlay wants raw AAC. */
-    private fun stripAdtsIfPresent(au: ByteArray): ByteArray {
-        if (au.size < 7) return au
+    /**
+     * Length of a leading 7/9-byte ADTS header (MediaCodec sometimes prepends one; CarPlay
+     * wants raw AAC). Returns 0 when absent, or when the "header" is the whole buffer
+     * (degenerate ≤9 B AU: ship as-is, same as the old strip path).
+     */
+    private fun adtsHeaderBytes(au: ByteArray): Int {
+        if (au.size < 7) return 0
         val b0 = au[0].toInt() and 0xff
         val b1 = au[1].toInt() and 0xff
-        if (b0 != 0xff || (b1 and 0xf0) != 0xf0) return au
+        if (b0 != 0xff || (b1 and 0xf0) != 0xf0) return 0
         val protectionAbsent = (b1 and 0x01) != 0
         val hdr = if (protectionAbsent) 7 else 9
-        if (au.size <= hdr) return au
-        return au.copyOfRange(hdr, au.size)
+        return if (au.size <= hdr) 0 else hdr
     }
 
     private class AacEncoder(

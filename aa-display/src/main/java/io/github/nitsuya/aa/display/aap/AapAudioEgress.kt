@@ -288,6 +288,8 @@ class AapAudioEgress {
         var nextPacketAt = System.nanoTime()
         var pullFailLogged = false
         var lastShortLogMs = 0L
+        var silentMs = 0L
+        var inHold = false
         try {
             while (flag.get() && running.get()) {
                 val now = System.nanoTime()
@@ -302,9 +304,6 @@ class AapAudioEgress {
                     nextPacketAt = System.nanoTime()
                 }
 
-                // Fresh buffer each packet: AudioChannel.sendData may queue the array without copy
-                // when offset headroom starts at 0 (see MediaSinkChannel.sendData).
-                val packet = ByteArray(10 + bytesPerPacket)
                 val n = try {
                     profile.ring.readInto(scratch, 20)
                 } catch (e: Throwable) {
@@ -314,6 +313,41 @@ class AapAudioEgress {
                     }
                     0
                 }
+                if (n > 0) {
+                    silentMs = 0L
+                    if (inHold) {
+                        // Content returned after a closed HU session: re-open and pace from now.
+                        inHold = false
+                        runCatching { channel.startPlayback() }
+                        nextPacketAt = System.nanoTime()
+                        Log.i(
+                            AapConsts.TAG,
+                            "AapAudio ${profile.label} content resumed — playback restarted " +
+                                "started=${channel.started}",
+                        )
+                    }
+                } else if (profile.silenceHoldMs > 0L) {
+                    silentMs += PACKET_INTERVAL_MS
+                    if (silentMs >= profile.silenceHoldMs) {
+                        if (!inHold) {
+                            // Sustained silence: close the HU session — the aare contract is
+                            // "stop after a short silence, so the head unit can restore its
+                            // own audio". No more silence packets / log spam / underflow climb.
+                            inHold = true
+                            runCatching { channel.stopPlayback() }
+                            Log.i(
+                                AapConsts.TAG,
+                                "AapAudio ${profile.label} silent ${silentMs}ms — playback stopped " +
+                                    "(HU restores own audio); underflow=${channel.underflows}",
+                            )
+                        }
+                        nextPacketAt += PACKET_INTERVAL_NS
+                        continue
+                    }
+                }
+                // Fresh buffer each packet: AudioChannel.sendData may queue the array without copy
+                // when offset headroom starts at 0 (see MediaSinkChannel.sendData).
+                val packet = ByteArray(10 + bytesPerPacket)
                 if (n < bytesPerPacket && System.currentTimeMillis() - lastShortLogMs > 2_000L) {
                     // Short/empty read → the packet is silence-padded: the app ring ran dry
                     // (puller starvation or upstream drop). Throttled: this is the marker of a
@@ -350,6 +384,9 @@ class AapAudioEgress {
             if (flag.get()) Log.w(AapConsts.TAG, "AapAudio ${profile.label} pump ended", e)
         } finally {
             flag.set(false)
+            if (inHold) {
+                runCatching { channel.stopPlayback() }
+            }
             Log.i(AapConsts.TAG, "AapAudio ${profile.label} pump done packets=$packets")
         }
     }
@@ -359,6 +396,11 @@ class AapAudioEgress {
         val sampleRate: Int,
         val channels: Int,
         val pull: (Int) -> ByteArray,
+        /**
+         * After this much consecutive ring silence the pump closes the HU session
+         * instead of feeding silence packets (0 = never; media keeps its silent mix).
+         */
+        val silenceHoldMs: Long = 0L,
     ) {
         /**
          * App-local drop-to-live ring in front of the system capture ring: the
@@ -389,6 +431,8 @@ class AapAudioEgress {
         private const val MEDIA_WATCH_PULL_BYTES = 64 * 1024
         /** ≈ -40 dBFS: real playback sits far above, silence/ground noise far below. */
         private const val AUDIBLE_PEAK = 32
+        /** Guidance silence threshold before closing the HU session (aare: stop-after-silence). */
+        private const val SILENCE_HOLD_MS = 3_000L
 
         private val MEDIA = Profile(
             label = "media",
@@ -401,6 +445,8 @@ class AapAudioEgress {
             sampleRate = GUIDANCE_RATE,
             channels = GUIDANCE_CH,
             pull = { max -> CoreApi.pullCarPlaySpeechAudio(max) },
+            // Speech tap is silent by design (remote-submix media) — stop after 3 s.
+            silenceHoldMs = SILENCE_HOLD_MS,
         )
 
         private fun matchesMedia(c: AudioConfiguration): Boolean =

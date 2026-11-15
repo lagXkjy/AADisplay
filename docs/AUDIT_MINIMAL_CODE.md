@@ -136,3 +136,49 @@ RENDER 升级链路不可达；同时 11ac603 的溢出恢复（force rearm）�
 ⚠️ 回归重点（H3 行为变化）：无线 CarPlay 音乐播放 + system_server 负载尖峰（ring 溢出
 
 ≥50KB/30s）→ 应见 `force rearm` 日志 + ≤1 次短重建，**不得**循环 rearm。
+
+## I. 2026-11 轮：音频出画链路审计（system tap → Binder → 三套泵）
+
+链路通读审计（`CarPlayAudioCapture` / `CarPlayPcmRing` / `AudioPullRing` / `CarPlayAudioEgress` / `CarPlayAacAudioEgress` / `AapAudioEgress` / RTSP 建流与 re-SETUP / `CarPlayPhoneMute`）。结论：**无致命 bug**；帧对齐、rearm 限速、watchdog 重入、focus 状态机、re-SETUP 密钥/序号均验证闭合。落地 2 项小修 + 1 项留档：
+
+| # | 位置 | 内容 | 状态 |
+|---|------|------|------|
+| I1 | `carplay/CarPlayAacAudioEgress.txLoop` | **加固**：pacer 逐包分配（`ByteBuffer` nonce + `doFinal` 输出 + datagram + `DatagramPacket` + 逐包 `SecretKeySpec`，≈200 alloc/s）→ 会话级预分配 + in-place 加密 + tag-only final（照抄 PCM egress 已验证的零分配不变量；余 16B tag/包）。`stripAdtsIfPresent`（copyOfRange 分配）改 `adtsHeaderBytes` 偏移 + 拷入复用 scratch（au 被留作 hold 重发，不可就地加密）。wire 字节序不变（rtp\|\|cipher\|\|tag\|\|8B nonce），日志语义不变（head 取加密前明文） | ✅ 已修（零行为变化，待 Audi 真机顺带回归） |
+| I2 | `xposed/carplay/CarPlayAudioCapture` | `totalMediaPulled` / `totalSpeechPulled` 普通 `Long` 多 Binder 线程 `+=` → `AtomicLong`（对齐同文件 `mediaWrittenBytes`；纯诊断计数，零行为影响） | ✅ 已修 |
+| I3 | `util/AudioPullRing.flushUpstream` | **留档不改**：300ms latch 超时分支会清 `flushRequested` 并返回 0，worker 若正卡在 >300ms 的 Binder pull 上则 flush 延迟、泵可能先发出 pre-flush backlog（起跑多 ~100–200ms，drop-to-live 语义可吸收）。触发需 system_server 严重拥塞 + 恰在 pre-TX 窗口，不可复现；改则需给三个 egress 共用的公共路径增加"超时后补 clear"状态逻辑，违反最小代码面。记录为已知边界 | 📝 不改 |
+
+另记录（已有文档覆盖，不重复）：`CarPlayPhoneMute` 整机为有意 dormant（H 节保留项）；`AapAudioEgress.runMediaWatch` 越环直拉 system 环仅在焦点授予瞬间有 ≤60ms 竞态，属 drop-to-live 语义内，可忽略。
+
+## J. 全量审计轮（2026-11 末：142 文件 / 46.3k 行，✅ 已全部落地）
+
+方法：顶层/成员声明引用扫描（注释剥离 + 跨文件词法）+ `lintDebug` 全量 + 资源引用扫描 + GL/音频热路径复核 + 未提交 diff 审查。
+**J1–J8 已全部落地**：assembleDebug / assembleRelease + `lintDebug` 通过，lint **59 → 44**（UseKtx×9 / ObsoleteSdkInt×3 / UnknownIssueId×2 / WakelockTimeout×1 清零；剩余 44 项为有意项——HardcodedText zh-only / MissingPermission×4 已逐一确认为系统路径 / TrustAll·ECB 在 vendor jar / 版本类提示 sideload 不适用）。
+
+### J-A. 死代码（✅ 已删）
+
+| # | 位置 | 内容 | 落地 |
+|---|------|------|------|
+| J1 | `carplay/CarPlayGlCompositor` | `isStaticHold()` 单行死 getter（`staticHoldActive` 活，保留） | ✅ -1 行 |
+| J2 | `carplay/CarPlayWifiHandoff` | `switchToListenHold(ssid)` private 零调用（KDoc 引用改写；`:305` 历史注释保留） | ✅ -19 行 |
+| J3 | `xposed/carplay/CarPlayAudioPolicy` | RENDER true-route 整簇：`openRenderArm` + `mediaCaptureUsagesForRender` + `AudioPolicyRenderArm`（H8 待决项，决策：删） | ✅ -171 行；连带 `CarPlayAudioFormats` 两处 KDoc 改写（悬空引用 + 过期 "RENDER" 措辞） |
+| J4 | `aap/wireless/WirelessAutoStarter` | 公开 companion `headUnitIn` 零调用（KDoc 面向未来 receiver 的 API 预留，无消费者） | ✅ 仅删 `headUnitIn`（-21 行）+ `ParcelUuid` import。**注意**：`deviceOf` 在 receiver `onReceive` 为活调用，保留（首轮误删已回滚） |
+
+### J-B. lint 落地（✅）
+
+| # | 位置 | 内容 | 落地 |
+|---|------|------|------|
+| J5 | `CarPlayBluetoothLink.deviceExtra` / `CarPlayRuntimePerms` / `CarPlayBootArm` | 3 处 `SDK_INT >= 33` 恒真（minSdk 33）else 死分支 | ✅ 折叠，连带清理 2 个 `Build` import |
+| J6 | `build.gradle.kts` + `AndroidManifest.xml` ×2 | `ForegroundServicesPolicy` 在 AGP 9.x 已**整条移除**（lint-checks 32.3.1 现存 `ForegroundServiceType`/`ForegroundServicePermission`；AGP jar 常量池无旧 id）→ suppress 失效 | ✅ 3 处 suppress 全删（当前无任何 FGS 检查触发，零影响） |
+| J7 | `aap/AapSourceSession` | `cpuWakeLock.acquire()` 无 timeout | ✅ 加 4h 双保险（会话 close 仍为主释放路径，注释标明） |
+| J8 | GlCompositor×3 / ChromePainter / AppPickerOverlay / VideoEncoder / FrameEgressTee | UseKtx ×9 一次收口 | ✅ `save/translate/restore`→`withTranslation`×2、`save/clipRect/restoreToCount`→`withClip`×1、`Bitmap.createBitmap`→KTX 顶层 `createBitmap`×4（KTX 版为顶层函数，调用去 `Bitmap.` 前缀）、`createScaledBitmap`→KTX `Bitmap.scale`×1（KTX 无 createScaledBitmap 同名）。wire/GL 语义不变 |
+
+### J-C. 复核为活/有意、未动
+
+- 成员扫描 29 个"零引用"候选其余 25 个：`ITaskStackListener`/`DeathRecipient`/`handleLoadPackage`/NSD 回调/`VideoListener` 等无 `override` 的接口实现（系统回调，活）；`HeadUnitNetwork.joinLegacy` 为 §C 防御性 compat，维持
+- 资源（string/id/drawable/color/style/bool/integer/dimen）**零未引用**；AIDL 全活；`CarPlayGlCompositor` 热路径零逐帧分配
+- TrustAll×3 / ECB 在 vendor jar 或 AAP 证书协议；PrivateApi×2 为 Xposed 反射设计内
+- 未提交 diff（I 轮）审查通过：**AAP 静默 3s 关流为行为变化**，真机回归要点：AAP 导航语音 3s 静默后车机恢复自身音频、语音恢复可重新拉起
+
+### J-D. 结论
+
+本轮净删 ~230 行死代码 + lint 卫生 15 项清零。无结构性冗余、无泄漏新路径。真机回归重点：① AAP 静默关流（I 轮行为变化）② CarPlay 分屏 chrome（withTranslation 块）③ AAP 会话持锁（4h 超时）。

@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
-import android.os.Build
 import android.util.Log
 
 /**
@@ -21,10 +20,8 @@ object CarPlayRuntimePerms {
             Manifest.permission.BLUETOOTH_CONNECT,
             Manifest.permission.BLUETOOTH_SCAN,
         )
-        if (Build.VERSION.SDK_INT >= 33) {
-            list += Manifest.permission.NEARBY_WIFI_DEVICES
-            list += Manifest.permission.POST_NOTIFICATIONS
-        }
+        list += Manifest.permission.NEARBY_WIFI_DEVICES
+        list += Manifest.permission.POST_NOTIFICATIONS
         return list
             .filter { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
             .toTypedArray()

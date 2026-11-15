@@ -16,6 +16,8 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withTranslation
 import io.github.nitsuya.aa.display.CoreApi
 import io.github.nitsuya.aa.display.R
 import io.github.nitsuya.aa.display.carplay.gles.EglCore
@@ -161,7 +163,6 @@ class CarPlayGlCompositor(
     private var staticHoldActive = false
     private var staticTicks = 0
 
-    fun isStaticHold(): Boolean = staticHoldActive
 
     /**
      * Pending forced frames. Bumped from any thread on layout / encoder changes
@@ -270,6 +271,14 @@ class CarPlayGlCompositor(
                 bootError = e
                 Log.e(CarPlayConsts.TAG, "CarPlayGlCompositor boot failed", e)
                 running.set(false)
+                // The caller drops this compositor on the thrown error — release the
+                // partially-created GL state and quit the render thread, which would
+                // otherwise leak a live looper thread per failed boot.
+                try {
+                    releaseGl()
+                } catch (_: Throwable) {
+                }
+                thread.quitSafely()
             } finally {
                 ready.countDown()
             }
@@ -998,42 +1007,41 @@ class CarPlayGlCompositor(
         if (dirty) {
             val canvas = Canvas(bmp)
             canvas.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
-            canvas.save()
-            canvas.translate(ox.toFloat(), oy.toFloat())
-            if (chromeFs) {
-                CarPlayChromePainter.drawPeelTab(canvas, lw, lh)
-            } else if (chromeSeam >= 0) {
-                CarPlayChromePainter.drawSplitDivider(canvas, lw, lh, chromeSeam)
+            canvas.withTranslation(ox.toFloat(), oy.toFloat()) {
+              if (chromeFs) {
+                  CarPlayChromePainter.drawPeelTab(canvas, lw, lh)
+              } else if (chromeSeam >= 0) {
+                  CarPlayChromePainter.drawSplitDivider(canvas, lw, lh, chromeSeam)
+              }
+              if (!showRecents && !showPicker && SplitPane.isValid(imePane)) {
+                  if (CarPlayChromePainter.layoutHideImeChip(
+                          imeChipLayout,
+                          lw,
+                          lh,
+                          densityDpi,
+                          imePane,
+                          chromeFs,
+                          CarPlayInputBridge.primaryRatio,
+                          imeLabel,
+                      )
+                  ) {
+                      CarPlayChromePainter.drawHideImeChip(
+                          canvas,
+                          imeChipLayout,
+                          densityDpi,
+                          imeLabel,
+                      )
+                  }
+              }
+              if (showRecents) {
+                  CarPlayRecentsOverlay.draw(canvas, lw, lh)
+              }
+              if (showPicker) {
+                  CarPlayAppPickerOverlay.draw(canvas, lw, lh)
+              }
+              // HID cursor is NOT painted here — it is a separate small texture quad
+              // ([drawHidCursorLayer]) so tip movement does not dirty the full atlas.
             }
-            if (!showRecents && !showPicker && SplitPane.isValid(imePane)) {
-                if (CarPlayChromePainter.layoutHideImeChip(
-                        imeChipLayout,
-                        lw,
-                        lh,
-                        densityDpi,
-                        imePane,
-                        chromeFs,
-                        CarPlayInputBridge.primaryRatio,
-                        imeLabel,
-                    )
-                ) {
-                    CarPlayChromePainter.drawHideImeChip(
-                        canvas,
-                        imeChipLayout,
-                        densityDpi,
-                        imeLabel,
-                    )
-                }
-            }
-            if (showRecents) {
-                CarPlayRecentsOverlay.draw(canvas, lw, lh)
-            }
-            if (showPicker) {
-                CarPlayAppPickerOverlay.draw(canvas, lw, lh)
-            }
-            // HID cursor is NOT painted here — it is a separate small texture quad
-            // ([drawHidCursorLayer]) so tip movement does not dirty the full atlas.
-            canvas.restore()
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexId)
             android.opengl.GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
             lastChromeKey = key
@@ -1136,7 +1144,7 @@ class CarPlayGlCompositor(
             return existing
         }
         existing?.recycle()
-        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888).also {
+        val bmp = createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888).also {
             cursorBitmap = it
         }
         cursorGpuSynced = false
@@ -1178,7 +1186,7 @@ class CarPlayGlCompositor(
         cursorGpuSynced = false
         lastChromeKey = null
         forceFrames.addAndGet(2)
-        return Bitmap.createBitmap(encodeWidth, encodeHeight, Bitmap.Config.ARGB_8888).also {
+        return createBitmap(encodeWidth, encodeHeight, Bitmap.Config.ARGB_8888).also {
             overlayBitmap = it
         }
     }

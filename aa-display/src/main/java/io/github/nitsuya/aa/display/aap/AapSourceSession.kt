@@ -113,7 +113,8 @@ class AapSourceSession(
         try {
             val pm = app.getSystemService(PowerManager::class.java) ?: return
             val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "${BuildConfig.APPLICATION_ID}:AapLive")
-            lock.acquire()
+            // Double safety: session close releases it; a 4 h timeout bounds any leak path.
+            lock.acquire(4L * 60 * 60 * 1000)
             cpuWakeLock = lock
             Log.i(AapConsts.TAG, "cpu wake lock acquired (session live)")
         } catch (e: Throwable) {

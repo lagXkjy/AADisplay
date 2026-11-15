@@ -1,6 +1,7 @@
 package io.github.nitsuya.aa.display.carplay
 
 import android.graphics.Bitmap
+import androidx.core.graphics.scale
 import android.graphics.Canvas
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -59,6 +60,14 @@ class CarPlayVideoEncoder(
     private var converterBusy = false
     private val converterQueue = LinkedBlockingQueue<Int>(1)
     private var converterThread: Thread? = null
+    /**
+     * Bumped on [start] / [stop] so a stranded converter loop from a prior buffer-mode
+     * run exits: `interrupt()` alone cannot cancel a `poll` that resumes after the next
+     * [start] re-sets `running` — without the generation check the old loop would keep
+     * consuming the new run's single-slot queue and trample [converterBusy].
+     */
+    @Volatile
+    private var converterGen = 0
 
     fun start(width: Int, height: Int, fps: Int = CarPlayConsts.DEFAULT_VIDEO_FPS) {
         stop()
@@ -150,7 +159,10 @@ class CarPlayVideoEncoder(
         inputSurface = surface
         running.set(true)
         if (surface == null) {
-            converterThread = thread(name = "carplay-avc-convert", isDaemon = true) { converterLoop(encoder) }
+            // Invalidate any stranded converter loop from a prior run (see [converterGen]).
+            converterGen++
+            val gen = converterGen
+            converterThread = thread(name = "carplay-avc-convert", isDaemon = true) { converterLoop(encoder, gen) }
         }
         thread(name = "carplay-avc-drain", isDaemon = true) { drainLoop(encoder) }
         Log.i(
@@ -238,7 +250,7 @@ class CarPlayVideoEncoder(
         val scaled = if (bitmap.width == width && bitmap.height == height) {
             bitmap
         } else {
-            Bitmap.createScaledBitmap(bitmap, width, height, true)
+            bitmap.scale(width, height, true)
         }
         if (converterBusy) {
             droppedFrames.incrementAndGet()
@@ -261,12 +273,17 @@ class CarPlayVideoEncoder(
         }
     }
 
-    private fun converterLoop(encoder: MediaCodec) {
+    /**
+     * [gen] is the [converterGen] at thread start; a stale generation (a [stop] / [start]
+     * happened) exits at the loop top. The in-loop `converterBusy = false` stays
+     * unconditional: a conversion that polled a slot always frees it, regardless of run.
+     */
+    private fun converterLoop(encoder: MediaCodec, gen: Int) {
         var iters = 0
         var sumConvert = 0L
         var sumDequeue = 0L
         var lastStat = android.os.SystemClock.uptimeMillis()
-        while (running.get() || !converterQueue.isEmpty()) {
+        while (gen == converterGen && (running.get() || !converterQueue.isEmpty())) {
             val slotIndex = try {
                 converterQueue.poll(100, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
@@ -435,6 +452,11 @@ class CarPlayVideoEncoder(
         } catch (_: Throwable) {
         }
         inputSurface = null
+        // Stranded-converter guard: clear the queue and bump the generation so an old
+        // buffer-mode converter loop cannot survive into the next [start] run.
+        converterQueue.clear()
+        converterGen++
+        converterBusy = false
         converterThread?.interrupt()
         converterThread = null
         frameIndex = 0L
