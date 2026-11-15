@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.1 — 同步 AARE v1.5.0 协议栈（AAP）
+
+versionCode **20001** / versionName **2.1**。`vendor/aare-aap` 从 `5ac79ba`（v1.4.0 等价）重 pin 到上游 tag **v1.5.0**，本地叠层（USB stale-drain、TLS 诊断、focus 重请求等）已重新合入，`assembleDebug` 通过。
+
+- **无线建连对齐 Google receiver 库：** WPP 版本应答改回 `phone_info`（device_id = 会话同一稳定 instance id + device_name），并在应答后起 1s 链路 ping（Google 接收库收不到 phone_info 就丢弃除 ping / 版本外全部消息，10s 无 ping 拆链）。此前只有入网等待期的 keepalive，TCP 接管后 WPP 链路静默，严格车机可能中途拆链。
+- **音频 ack 停摆自愈：** 车机先 ack 后中途变哑（Ford SYNC 2.5 / Kia 系卡顿无声的根因）：窗口满且 2s 无 ack 才停止计数让流继续，ack 恢复后重新交还车机限速；之前只防「从不 ack」，中途变哑会窗口占满后丢尽全部数据直到重连。
+- **证书拒绝三态：** `certificateRejected` → `CertificateRefusal`（AUTH 失败状态码 / TLS 握手被车机终结 / 车机挂断），拒绝原因可区分「车机时钟偏快（认为过期）」/「偏慢（未生效）」；状态页文案按类提示，仍自动轮换下一套身份重试。
+- **视频 focus 催促：** 部分车机建连后从不发 focus 通知（AARE #177，黑屏直到首次触控）：`VideoChannel` 新增 `focusHeard`（每次流重启归零），host 侧 3s / 8s 两档检查仍静默则主动请求 `PROJECTED`。
+- **断链取证：** 会话失败日志补链路快照（最后收 / 发包距今、写阻塞时长、最慢写、队列深度）；USB EIO 类断链可区分空闲断 / 写卡死 / 队列堆积。
+- **触控主屏优先：** 车机列出多个 touch panel（仪表 / 副屏 `is_secondary`）时选主屏，不再误取第一个。
+
+AAP 能力清单不变（车麦 / 导航仪表 / PhoneStatus 仍不做）；v1.5.0 其余变更（车内浏览器 / 主题 / vehicles.json / ICarProjection 等）均为 AARE app 层自有 UI，与 VirtualDisplay 出画架构无关，不引入。
+
 ## 2.0 — 稳定版：投影正式可用
 
 versionCode **20000** / versionName **2.0**。1.x 期间累计的稳定性改进全部就绪，正式升版。

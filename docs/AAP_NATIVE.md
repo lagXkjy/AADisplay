@@ -63,4 +63,4 @@
 
 ## 协议来源
 
-`vendor/aare-aap`：vendored [prototux/AARE](https://github.com/prototux/AARE) `aap` 模块（GPL-3.0-or-later），当前 pin `5ac79ba`。
+`vendor/aare-aap`：vendored [prototux/AARE](https://github.com/prototux/AARE) `aap` 模块（GPL-3.0-or-later），当前 pin tag `v1.5.0`（无线 WPP 回 `phone_info`＋全链路 ping、音频 ack 停摆自愈、证书拒绝三态、USB 断链链路快照、focus `focusHeard`、触控主屏优先；本地叠层见 `vendor/aare-aap/README.md`）。
