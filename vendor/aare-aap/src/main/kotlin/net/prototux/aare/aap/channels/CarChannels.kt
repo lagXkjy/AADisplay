@@ -35,7 +35,9 @@ class InputChannel(service: Service, private val listener: Listener) : ServiceCh
     }
 
     val keycodes: List<Int> = service.inputSourceService.keycodesSupportedList
-    val touchScreen = service.inputSourceService.touchscreenList.firstOrNull()
+    // The main touch panel: a car with a cluster/second screen lists that one as is_secondary.
+    val touchScreen = service.inputSourceService.touchscreenList.firstOrNull { !it.isSecondary }
+        ?: service.inputSourceService.touchscreenList.firstOrNull()
     val touchPad = service.inputSourceService.touchpadList.firstOrNull()
 
     override fun onOpened() {
@@ -102,9 +104,11 @@ class SensorChannel(service: Service, private val listener: Listener) : ServiceC
 }
 
 /**
- * Turn-by-turn for the instrument cluster / head-unit widgets. Newer head units read
- * NavigationState + CurrentPosition; older ones only the (deprecated) turn and distance events,
- * so we send both.
+ * Turn-by-turn for the instrument cluster / head-unit widgets. Head units on protocol 1.6 and up
+ * read NavigationState + CurrentPosition; older ones only the (deprecated) turn and distance
+ * events, and answer the newer messages with "unexpected message" (0xff). Android Auto sends one
+ * set or the other by the head unit's version, never both: a VW Play (protocol 1.5) answered two
+ * refused messages on every update when it got both.
  */
 class NavigationStatusChannel(service: Service) : ServiceChannel(service, "navstatus") {
     /** An unknown cluster type reads back as the default (IMAGE): only trust one the car set. */
@@ -137,8 +141,13 @@ class NavigationStatusChannel(service: Service) : ServiceChannel(service, "navst
         // A step held back for the rate limit must not light the cluster up again after navigation
         // ended, nor show the abandoned route's maneuver while rerouting.
         if (s != NavigationStatus.NavigationStatusEnum.ACTIVE) pending = null
+        // Older head units don't know REROUTING; Android Auto leaves it out for them too.
+        if (s == NavigationStatus.NavigationStatusEnum.REROUTING && !modern) return@synchronized
         send(NavStatusMsg.STATUS, NavigationStatus.newBuilder().setStatus(s).build(), Priority.INPUT)
     }
+
+    /** The head unit reads NavigationState and CurrentPosition (protocol 1.6+), not the old events. */
+    private val modern: Boolean get() = session.headUnitAtLeast(1, 6)
 
     /**
      * Sends the current step, rate-limited to what the head unit asked for. A step inside the
@@ -172,15 +181,26 @@ class NavigationStatusChannel(service: Service) : ServiceChannel(service, "navst
 
     private fun sendStep(step: Step) {
         lastSentMs = now()
-        step.state?.let { send(NavStatusMsg.STATE, it, Priority.INPUT) }
-        step.position?.let { send(NavStatusMsg.CURRENT_POSITION, it, Priority.INPUT) }
-        step.turn?.let { send(NavStatusMsg.TURN_EVENT, it, Priority.INPUT) }
-        step.distance?.let { send(NavStatusMsg.DISTANCE_EVENT, it, Priority.INPUT) }
+        if (modern) {
+            step.state?.let { send(NavStatusMsg.STATE, it, Priority.INPUT) }
+            step.position?.let { send(NavStatusMsg.CURRENT_POSITION, it, Priority.INPUT) }
+        } else {
+            step.turn?.let { send(NavStatusMsg.TURN_EVENT, it, Priority.INPUT) }
+            step.distance?.let { send(NavStatusMsg.DISTANCE_EVENT, it, Priority.INPUT) }
+        }
     }
 
     override fun onClosed() = synchronized(lock) { pending = null }
 
     private fun now() = System.nanoTime() / 1_000_000
+}
+
+/**
+ * A service AARE has nothing to say on, opened because the head unit expects it open (a
+ * vehicles.json `openServices` quirk). Whatever the car sends on it is ignored.
+ */
+class PassiveChannel(service: Service, name: String) : ServiceChannel(service, name) {
+    override fun onMessage(msg: AapMessage) = Unit
 }
 
 /** Now-playing info for the head unit's own widgets and cluster. */
@@ -192,17 +212,35 @@ class MediaPlaybackChannel(service: Service) : ServiceChannel(service, "playback
 }
 
 /**
+ * Wi-Fi projection: listed by head units that offer wireless Android Auto, with their access
+ * point's BSSID. Android Auto opens it whenever a head unit lists it, over USB too, so the car sees
+ * the channels it was built against. AARE joins the car's Wi-Fi through the Bluetooth bootstrap
+ * instead and has nothing to say on it, so it is only opened, and what the car sends is ignored.
+ */
+class WifiProjectionChannel(service: Service) : ServiceChannel(service, "wifi") {
+    override fun onMessage(msg: AapMessage) = Unit
+}
+
+/**
  * Bluetooth: the head unit gives its address; the phone asks it to pair so calls go through the
  * car (HFP). Android hides the phone's own address from normal apps, so [phoneAddress] may be
  * unknown, in which case we just let the user pair the usual way.
  */
-class BluetoothChannel(service: Service, private val listener: Listener) : ServiceChannel(service, "bluetooth") {
+class BluetoothChannel(service: Service, private val phoneAddress: String?, private val listener: Listener) : ServiceChannel(service, "bluetooth") {
     interface Listener {
         fun onPairingResponse(alreadyPaired: Boolean, ok: Boolean) {}
     }
 
     val carAddress: String = service.bluetoothService.carAddress
     val methods: List<BluetoothPairingMethod> = service.bluetoothService.supportedPairingMethodsList
+
+    override fun onOpened() {
+        // Announce the phone to the car. Some head units withhold the projected screen until they
+        // know which phone is connected (they keep video focus "native"); this pairing request over
+        // the Bluetooth service channel is how the official phone identifies itself. Only when we
+        // have a real phone Bluetooth address; Android hides it from apps on most devices.
+        phoneAddress?.let { requestPairing(it) }
+    }
 
     fun requestPairing(phoneAddress: String) {
         val method = when {
