@@ -54,6 +54,7 @@ import net.prototux.aare.aap.channels.InputChannel
 import net.prototux.aare.aap.channels.MediaPlaybackChannel
 import net.prototux.aare.aap.channels.SensorChannel
 import net.prototux.aare.aap.channels.VideoChannel
+import net.prototux.aare.aap.wireless.WirelessBootstrap
 import net.prototux.aare.aap.wireless.WirelessBootstrapException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -240,7 +241,17 @@ class AapSourceSession(
         if (!running.get()) return
         if (autoStarter != null) return
         if (updateStatus) onStatus("等待车机用无线 Android Auto 连接…")
-        val connector = WirelessConnector(app, log)
+        // Google's receiver library ignores every phone WPP message except pings and version
+        // responses until phone_info carries an instance id; the v1.5.0 bootstrap then pings the
+        // link itself (it closes after 10 s of silence). Same stable id as the session's
+        // phone_info, so the receiver sees one phone.
+        val connector = WirelessConnector(app, log,
+            WirelessConnector.Options(bootstrap = WirelessBootstrap.Options(
+                instanceId = instanceId(),
+                deviceName = runCatching {
+                    app.getSystemService(android.content.Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
+                }.getOrNull()?.adapter?.name?.ifEmpty { null } ?: android.os.Build.MODEL,
+            )))
         wireless = connector
         val starter = WirelessAutoStarter(app, log) { device ->
             dialDevice(device)
@@ -906,6 +917,28 @@ class AapSourceSession(
                 videoBitrateCtrl.reset(base, bridge.negotiatedFps())
                 startVideoBitrateCtrl()
             }, 1_000)
+            // The stream just (re)started: focusHeard is fresh; if the head unit has not said a
+            // word about focus a few seconds in, ask for the projected focus ourselves so the
+            // car screen is not black until the first input (AARE v1.5.0 #177).
+            focusNudges = 0
+            main.postDelayed({
+                if (!running.get() || detached || videoCh !== activeVideo) return@postDelayed
+                if (!videoCh.focusHeard && !videoCh.focused) {
+                    focusNudges = 1
+                    Log.i(AapConsts.TAG, "AAP video focus not granted — requesting PROJECTED")
+                    runCatching { videoCh.requestProjectedFocus() }
+                        .onFailure { e -> Log.w(AapConsts.TAG, "focus nudge failed", e) }
+                }
+            }, 3_000)
+            main.postDelayed({
+                if (!running.get() || detached || videoCh !== activeVideo) return@postDelayed
+                if (!videoCh.focusHeard && !videoCh.focused && focusNudges == 1) {
+                    focusNudges = 2
+                    Log.i(AapConsts.TAG, "AAP video focus still not granted — requesting PROJECTED again")
+                    runCatching { videoCh.requestProjectedFocus() }
+                        .onFailure { e -> Log.w(AapConsts.TAG, "focus nudge failed", e) }
+                }
+            }, 8_000)
             onStatus("正在打开车机画面…")
         }
 
@@ -936,6 +969,15 @@ class AapSourceSession(
 
     @Volatile
     private var activeVideo: VideoChannel? = null
+
+    /**
+     * The v1.5.0 focus nudge: some head units never send a video focus notification after
+     * connecting (AARE #177), so the stream runs unfocused and the car screen stays black
+     * until the user touches something. `focusHeard` resets on every stream start; when it is
+     * still unset a few seconds in, the nudge requests the projected focus itself.
+     */
+    @Volatile
+    private var focusNudges = 0
 
     /**
      * Link-aware video bitrate + fps pressure. aare's VideoChannel already measures the
@@ -1731,10 +1773,20 @@ class AapSourceSession(
                 errMsg == "no version request from head unit"
             val wasUsb = transport?.name?.startsWith("usb ") == true
             closedByTransportGap = false
-            if (session.certificateRejected) {
-                certAttempt.incrementAndGet()
-                onStatus("车机未接受连车信息，将自动换一种方式重试")
-            } else if (drainTimeout) {
+            when (val refusal = session.certificateRefusal) {
+                null -> {}
+                else -> {
+                    certAttempt.incrementAndGet()
+                    onStatus(
+                        when {
+                            refusal.notYetValid -> "车机认为连车信息还未生效（车机时钟可能偏慢），自动重试中…"
+                            refusal.expired -> "车机认为连车信息已过期，将自动换一种方式重试"
+                            else -> "车机未接受连车信息，将自动换一种方式重试"
+                        },
+                    )
+                }
+            }
+            if (drainTimeout) {
                 usbReplugRequired.set(true)
                 onStatus("请拔掉数据线再插上")
                 Log.w(AapConsts.TAG, "USB stale-drain: no version request after deferrals — unplug/replug required")
