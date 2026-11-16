@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.carplay
+package io.github.nitsuya.aa.display.media.host
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -20,9 +20,9 @@ import androidx.core.graphics.createBitmap
 import androidx.core.graphics.withTranslation
 import io.github.nitsuya.aa.display.CoreApi
 import io.github.nitsuya.aa.display.R
-import io.github.nitsuya.aa.display.carplay.gles.EglCore
-import io.github.nitsuya.aa.display.carplay.gles.EglWindowSurface
-import io.github.nitsuya.aa.display.carplay.gles.GlUtil
+import io.github.nitsuya.aa.display.media.host.gles.EglCore
+import io.github.nitsuya.aa.display.media.host.gles.EglWindowSurface
+import io.github.nitsuya.aa.display.media.host.gles.GlUtil
 import io.github.nitsuya.aa.display.ui.aa.split.SplitPane
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -117,8 +117,8 @@ class CarPlayGlCompositor(
     private var lastHidFlipSeq = Float.NaN
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var encodeWidth = CarPlayConsts.ENCODE_WIDTH
-    private var encodeHeight = CarPlayConsts.ENCODE_HEIGHT
+    private var encodeWidth = HostEncodeConsts.ENCODE_WIDTH
+    private var encodeHeight = HostEncodeConsts.ENCODE_HEIGHT
     /**
      * HUIG content rect inside the codec frame (margins cropped by the HU).
      * VD / chrome / touch use [layoutWidth]×[layoutHeight]; encoder stays full size.
@@ -133,7 +133,7 @@ class CarPlayGlCompositor(
     private val paneBufferW = intArrayOf(0, 0)
     private val paneBufferH = intArrayOf(0, 0)
     /** Negotiated / attachEncoder supply rate (HU preference). */
-    private var fps = CarPlayConsts.DEFAULT_VIDEO_FPS
+    private var fps = HostEncodeConsts.DEFAULT_VIDEO_FPS
     /**
      * Congestion / thermal pressure cap from the session (0 = unset).
      * [effectiveFps] = min(negotiated, pressure, contentCap).
@@ -143,7 +143,7 @@ class CarPlayGlCompositor(
     /** True while OES content arrival stays well below negotiated 60 Hz. */
     @Volatile
     private var contentLimited = false
-    private var frameIntervalMs = 1_000L / CarPlayConsts.DEFAULT_VIDEO_FPS
+    private var frameIntervalMs = 1_000L / HostEncodeConsts.DEFAULT_VIDEO_FPS
     private var frameIndex = 0L
     /** Last EGL presentation time submitted to the encoder surface (ns). */
     private var lastPtsNs = 0L
@@ -211,7 +211,7 @@ class CarPlayGlCompositor(
             try {
                 drawFrame()
             } catch (e: Throwable) {
-                Log.e(CarPlayConsts.TAG, "CarPlayGlCompositor draw failed", e)
+                Log.e(HostEncodeConsts.TAG, "CarPlayGlCompositor draw failed", e)
             }
             evaluateRate()
             if (!running.get()) return
@@ -226,7 +226,7 @@ class CarPlayGlCompositor(
     fun isEncoderAttached(): Boolean = encoderAttached.get()
 
     /**
-     * True while the GL pump is capped at [CarPlayConsts.DEGRADED_VIDEO_FPS] because
+     * True while the GL pump is capped at [HostEncodeConsts.DEGRADED_VIDEO_FPS] because
      * VirtualDisplay content is arriving slower than negotiated 60 Hz (video apps).
      * Sessions must not treat the resulting under-delivery vs 60 as link failure.
      */
@@ -269,7 +269,7 @@ class CarPlayGlCompositor(
                 bootGl(paneWidth.coerceAtLeast(16), paneHeight.coerceAtLeast(16))
             } catch (e: Throwable) {
                 bootError = e
-                Log.e(CarPlayConsts.TAG, "CarPlayGlCompositor boot failed", e)
+                Log.e(HostEncodeConsts.TAG, "CarPlayGlCompositor boot failed", e)
                 running.set(false)
                 // The caller drops this compositor on the thrown error — release the
                 // partially-created GL state and quit the render thread, which would
@@ -291,7 +291,7 @@ class CarPlayGlCompositor(
         // dual OES panes without burning GPU while waiting for screen SETUP.
         windowStart = SystemClock.uptimeMillis()
         Log.i(
-            CarPlayConsts.TAG,
+            HostEncodeConsts.TAG,
             "CarPlayGlCompositor start panes=${paneWidth}x$paneHeight dpi=${this.densityDpi} " +
                 "primary=${primarySurfaceRef.get() != null}",
         )
@@ -325,7 +325,7 @@ class CarPlayGlCompositor(
         layoutHeight = height.coerceAtLeast(0)
         forceFrames.addAndGet(3)
         Log.i(
-            CarPlayConsts.TAG,
+            HostEncodeConsts.TAG,
             "CarPlayGlCompositor contentRect=${contentLeft},${contentTop} " +
                 "${layoutW()}x${layoutH()} encode=${encodeWidth}x$encodeHeight",
         )
@@ -392,11 +392,11 @@ class CarPlayGlCompositor(
                 handler.post(renderTick)
                 ok.set(true)
                 Log.i(
-                    CarPlayConsts.TAG,
+                    HostEncodeConsts.TAG,
                     "CarPlayGlCompositor attachEncoder ${encodeWidth}x$encodeHeight@${this.fps}fps",
                 )
             } catch (e: Throwable) {
-                Log.e(CarPlayConsts.TAG, "CarPlayGlCompositor attachEncoder failed", e)
+                Log.e(HostEncodeConsts.TAG, "CarPlayGlCompositor attachEncoder failed", e)
                 encoderAttached.set(false)
                 ok.set(false)
             }
@@ -413,7 +413,7 @@ class CarPlayGlCompositor(
                 }
             }
             if (!done.await(2, TimeUnit.SECONDS)) {
-                Log.e(CarPlayConsts.TAG, "CarPlayGlCompositor attachEncoder timed out")
+                Log.e(HostEncodeConsts.TAG, "CarPlayGlCompositor attachEncoder timed out")
                 return false
             }
         }
@@ -473,13 +473,13 @@ class CarPlayGlCompositor(
         hidCursorDrawable = null
         lastHidOpenRecentsSeq = Float.NaN
         lastHidFlipSeq = Float.NaN
-        Log.i(CarPlayConsts.TAG, "CarPlayGlCompositor stopped")
+        Log.i(HostEncodeConsts.TAG, "CarPlayGlCompositor stopped")
     }
 
     /** min(negotiated, pressure, contentCap) — GL tick + PTS step use this. */
     private fun effectiveFps(): Int {
         val pressure = pressureFps.takeIf { it > 0 } ?: fps
-        val contentCap = if (contentLimited) CarPlayConsts.DEGRADED_VIDEO_FPS else fps
+        val contentCap = if (contentLimited) HostEncodeConsts.DEGRADED_VIDEO_FPS else fps
         return minOf(fps, pressure, contentCap).coerceIn(1, 120)
     }
 
@@ -540,11 +540,11 @@ class CarPlayGlCompositor(
             paneBufferW[pane] = width
             paneBufferH[pane] = height
             Log.i(
-                CarPlayConsts.TAG,
+                HostEncodeConsts.TAG,
                 "CarPlayGlCompositor pane[$pane] buffer → ${width}x$height",
             )
         } catch (e: Throwable) {
-            Log.w(CarPlayConsts.TAG, "pane[$pane] setDefaultBufferSize failed", e)
+            Log.w(HostEncodeConsts.TAG, "pane[$pane] setDefaultBufferSize failed", e)
         }
     }
 
@@ -633,7 +633,7 @@ class CarPlayGlCompositor(
             try {
                 surfaceTextures[i]?.updateTexImage()
             } catch (e: Throwable) {
-                Log.w(CarPlayConsts.TAG, "updateTexImage pane=$i failed", e)
+                Log.w(HostEncodeConsts.TAG, "updateTexImage pane=$i failed", e)
             }
         }
 
@@ -671,13 +671,13 @@ class CarPlayGlCompositor(
             staticTicks++
             if (staticTicks == STATIC_HOLD_TICKS && !staticHoldActive) {
                 staticHoldActive = true
-                Log.i(CarPlayConsts.TAG, "static hold: encoder idle (no OES + static chrome ${staticTicks * (frameIntervalMs)}ms)")
+                Log.i(HostEncodeConsts.TAG, "static hold: encoder idle (no OES + static chrome ${staticTicks * (frameIntervalMs)}ms)")
             }
             return
         }
         if (staticHoldActive) {
             staticHoldActive = false
-            Log.i(CarPlayConsts.TAG, "static hold released (content / chrome change after ${staticTicks} ticks)")
+            Log.i(HostEncodeConsts.TAG, "static hold released (content / chrome change after ${staticTicks} ticks)")
         }
         staticTicks = 0
         window.makeCurrent()
@@ -764,7 +764,7 @@ class CarPlayGlCompositor(
      * overlays stay smooth.
      */
     private fun evaluateContentCadence(hid: HidShellPull, key: ChromeKey, forced: Boolean) {
-        if (fps <= CarPlayConsts.DEGRADED_VIDEO_FPS) {
+        if (fps <= HostEncodeConsts.DEGRADED_VIDEO_FPS) {
             if (contentLimited) {
                 contentLimited = false
                 contentSlowWindows = 0
@@ -798,33 +798,33 @@ class CarPlayGlCompositor(
             return
         }
         val dt = now - contentWindowStart
-        if (dt < CarPlayConsts.CONTENT_CADENCE_WINDOW_MS) return
+        if (dt < HostEncodeConsts.CONTENT_CADENCE_WINDOW_MS) return
         val contentFps = maxOf(oesPaneArrivals[0], oesPaneArrivals[1]) * 1000f / dt
         oesPaneArrivals[0] = 0
         oesPaneArrivals[1] = 0
         contentWindowStart = now
         when {
-            contentFps < CarPlayConsts.CONTENT_SLOW_FPS -> {
+            contentFps < HostEncodeConsts.CONTENT_SLOW_FPS -> {
                 contentSlowWindows++
                 contentFastWindows = 0
-                if (!contentLimited && contentSlowWindows >= CarPlayConsts.CONTENT_SLOW_WINDOWS) {
+                if (!contentLimited && contentSlowWindows >= HostEncodeConsts.CONTENT_SLOW_WINDOWS) {
                     contentLimited = true
                     applyEffectiveFpsLocked()
                     Log.i(
-                        CarPlayConsts.TAG,
+                        HostEncodeConsts.TAG,
                         "CarPlayGlCompositor content ${"%.1f".format(contentFps)}fps → tick 30 " +
                             "(negotiated=$fps pressure=${pressureFps.takeIf { it > 0 } ?: "-"})",
                     )
                 }
             }
-            contentFps >= CarPlayConsts.CONTENT_FAST_FPS -> {
+            contentFps >= HostEncodeConsts.CONTENT_FAST_FPS -> {
                 contentFastWindows++
                 contentSlowWindows = 0
-                if (contentLimited && contentFastWindows >= CarPlayConsts.CONTENT_FAST_WINDOWS) {
+                if (contentLimited && contentFastWindows >= HostEncodeConsts.CONTENT_FAST_WINDOWS) {
                     contentLimited = false
                     applyEffectiveFpsLocked()
                     Log.i(
-                        CarPlayConsts.TAG,
+                        HostEncodeConsts.TAG,
                         "CarPlayGlCompositor content ${"%.1f".format(contentFps)}fps → tick $fps",
                     )
                 }
@@ -1329,7 +1329,7 @@ class CarPlayGlCompositor(
                 if (pressureFps > 0) append(" pressure=$pressureFps")
             }
             Log.i(
-                CarPlayConsts.TAG,
+                HostEncodeConsts.TAG,
                 "CarPlayGlCompositor rate ~${"%.1f".format(actual)}fps " +
                     "target=$eff negotiated=$fps$extras",
             )

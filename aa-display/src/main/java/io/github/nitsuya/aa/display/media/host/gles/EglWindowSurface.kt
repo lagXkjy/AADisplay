@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.carplay.gles
+package io.github.nitsuya.aa.display.media.host.gles
 
 import android.opengl.EGLSurface
 import android.view.Surface

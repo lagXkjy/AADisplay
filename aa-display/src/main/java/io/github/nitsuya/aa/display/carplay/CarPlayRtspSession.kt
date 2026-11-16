@@ -1,5 +1,6 @@
 package io.github.nitsuya.aa.display.carplay
 
+import io.github.nitsuya.aa.display.media.host.CarPlayMediaClock
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log

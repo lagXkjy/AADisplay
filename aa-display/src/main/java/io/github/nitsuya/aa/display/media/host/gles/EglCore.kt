@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.carplay.gles
+package io.github.nitsuya.aa.display.media.host.gles
 
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
@@ -9,7 +9,7 @@ import android.opengl.EGLExt
 import android.opengl.EGLSurface
 import android.util.Log
 import android.view.Surface
-import io.github.nitsuya.aa.display.carplay.CarPlayConsts
+import io.github.nitsuya.aa.display.media.host.HostEncodeConsts
 
 /**
  * Minimal EGL14 display / context for recordable MediaCodec input surfaces.
@@ -64,7 +64,7 @@ class EglCore(
         val configs = arrayOfNulls<EGLConfig>(1)
         val numConfigs = IntArray(1)
         if (!EGL14.eglChooseConfig(eglDisplay, attribList, 0, configs, 0, 1, numConfigs, 0)) {
-            Log.w(CarPlayConsts.TAG, "eglChooseConfig RGB8888/recordable failed")
+            Log.w(HostEncodeConsts.TAG, "eglChooseConfig RGB8888/recordable failed")
             return null
         }
         return configs[0]

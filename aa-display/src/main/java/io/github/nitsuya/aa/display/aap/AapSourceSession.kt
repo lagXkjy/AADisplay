@@ -33,12 +33,12 @@ import io.github.nitsuya.aa.display.aap.wireless.WirelessAutoStarter
 import io.github.nitsuya.aa.display.aap.wireless.WirelessConnector
 import io.github.nitsuya.aa.display.aap.wireless.WirelessException
 import io.github.nitsuya.aa.display.aap.wireless.WirelessPermissionException
-import io.github.nitsuya.aa.display.carplay.CarPlayAppPickerOverlay
+import io.github.nitsuya.aa.display.media.host.CarPlayAppPickerOverlay
 import io.github.nitsuya.aa.display.carplay.CarPlayConsts
-import io.github.nitsuya.aa.display.carplay.CarPlayInputBridge
-import io.github.nitsuya.aa.display.carplay.CarPlayRecentsOverlay
-import io.github.nitsuya.aa.display.carplay.TouchGestureClock
-import io.github.nitsuya.aa.display.carplay.buildMultiPointerEvent
+import io.github.nitsuya.aa.display.media.host.CarPlayInputBridge
+import io.github.nitsuya.aa.display.media.host.CarPlayRecentsOverlay
+import io.github.nitsuya.aa.display.media.host.TouchGestureClock
+import io.github.nitsuya.aa.display.media.host.buildMultiPointerEvent
 import io.github.nitsuya.aa.display.egress.ProjectionSessionGate
 import io.github.nitsuya.aa.display.ui.aa.split.SplitPane
 import aap_protobuf.service.inputsource.message.TouchEventOuterClass.TouchEvent

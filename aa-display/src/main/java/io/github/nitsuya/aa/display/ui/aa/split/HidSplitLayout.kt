@@ -45,7 +45,7 @@ data class HidSplitLayout(
 
         /**
          * Host GL 「收起键盘」geometry — same math for paint
-         * ([io.github.nitsuya.aa.display.carplay.CarPlayChromePainter]) and phone BT
+         * ([io.github.nitsuya.aa.display.media.host.CarPlayChromePainter]) and phone BT
          * mouse hit-test ([imeChipL]..[imeChipB]). After the shell View was retired,
          * [SplitDisplayController.hidSplitLayout] stopped filling those fields and
          * [isImeChipHit] was always false (clicks fell through onto the keyboard).

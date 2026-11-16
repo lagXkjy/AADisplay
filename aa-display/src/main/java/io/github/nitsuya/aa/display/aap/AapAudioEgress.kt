@@ -6,8 +6,8 @@ import aap_protobuf.service.media.sink.message.AudioStreamTypeOuterClass.AudioSt
 import android.os.Process
 import android.util.Log
 import io.github.nitsuya.aa.display.CoreApi
-import io.github.nitsuya.aa.display.carplay.CarPlayMediaClock
-import io.github.nitsuya.aa.display.util.AudioPullRing
+import io.github.nitsuya.aa.display.media.host.CarPlayMediaClock
+import io.github.nitsuya.aa.display.media.pcm.AudioPullRing
 import net.prototux.aare.aap.channels.AudioChannel
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread

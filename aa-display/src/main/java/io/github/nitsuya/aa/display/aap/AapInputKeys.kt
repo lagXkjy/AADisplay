@@ -8,7 +8,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent as AndroidKeyEvent
 import io.github.nitsuya.aa.display.CoreApi
-import io.github.nitsuya.aa.display.carplay.CarPlayRecentsOverlay
+import io.github.nitsuya.aa.display.media.host.CarPlayRecentsOverlay
 import java.util.concurrent.ConcurrentHashMap
 
 /**

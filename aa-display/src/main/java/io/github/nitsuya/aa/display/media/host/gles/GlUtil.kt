@@ -1,9 +1,9 @@
-package io.github.nitsuya.aa.display.carplay.gles
+package io.github.nitsuya.aa.display.media.host.gles
 
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.util.Log
-import io.github.nitsuya.aa.display.carplay.CarPlayConsts
+import io.github.nitsuya.aa.display.media.host.HostEncodeConsts
 
 /** GLES2 helpers for OES external textures and simple textured-quad shaders. */
 object GlUtil {
@@ -97,7 +97,7 @@ object GlUtil {
     fun checkGlError(op: String) {
         val error = GLES20.glGetError()
         if (error != GLES20.GL_NO_ERROR) {
-            Log.e(CarPlayConsts.TAG, "$op: glError 0x${Integer.toHexString(error)}")
+            Log.e(HostEncodeConsts.TAG, "$op: glError 0x${Integer.toHexString(error)}")
             throw RuntimeException("$op: glError 0x${Integer.toHexString(error)}")
         }
     }
@@ -110,7 +110,7 @@ object GlUtil {
         val program = GLES20.glCreateProgram()
         checkGlError("glCreateProgram")
         if (program == 0) {
-            Log.e(CarPlayConsts.TAG, "Could not create program")
+            Log.e(HostEncodeConsts.TAG, "Could not create program")
             return 0
         }
         GLES20.glAttachShader(program, vertex)
@@ -121,7 +121,7 @@ object GlUtil {
         val linkStatus = IntArray(1)
         GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linkStatus, 0)
         if (linkStatus[0] != GLES20.GL_TRUE) {
-            Log.e(CarPlayConsts.TAG, "Could not link program: ${GLES20.glGetProgramInfoLog(program)}")
+            Log.e(HostEncodeConsts.TAG, "Could not link program: ${GLES20.glGetProgramInfoLog(program)}")
             GLES20.glDeleteProgram(program)
             return 0
         }
@@ -136,7 +136,7 @@ object GlUtil {
         val compiled = IntArray(1)
         GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, compiled, 0)
         if (compiled[0] == 0) {
-            Log.e(CarPlayConsts.TAG, "Could not compile shader $shaderType: ${GLES20.glGetShaderInfoLog(shader)}")
+            Log.e(HostEncodeConsts.TAG, "Could not compile shader $shaderType: ${GLES20.glGetShaderInfoLog(shader)}")
             GLES20.glDeleteShader(shader)
             return 0
         }

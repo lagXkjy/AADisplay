@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.carplay
+package io.github.nitsuya.aa.display.media.host
 
 import android.graphics.Canvas
 import androidx.core.graphics.withTranslation

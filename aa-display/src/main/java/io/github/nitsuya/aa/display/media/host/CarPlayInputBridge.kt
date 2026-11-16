@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.carplay
+package io.github.nitsuya.aa.display.media.host
 
 import android.os.Handler
 import android.os.Looper
@@ -25,14 +25,14 @@ import kotlin.math.abs
  */
 object CarPlayInputBridge {
     @Volatile
-    var shellWidthPx: Int = CarPlayConsts.ENCODE_WIDTH
+    var shellWidthPx: Int = HostEncodeConsts.ENCODE_WIDTH
 
     @Volatile
-    var shellHeightPx: Int = CarPlayConsts.ENCODE_HEIGHT
+    var shellHeightPx: Int = HostEncodeConsts.ENCODE_HEIGHT
 
     /** Encode dpi. Hit tests use dp the same way [SplitPane.dividerPx] does. */
     @Volatile
-    var densityDpi: Int = CarPlayConsts.ENCODE_UI_DENSITY_DPI
+    var densityDpi: Int = HostEncodeConsts.ENCODE_UI_DENSITY_DPI
 
     /** Primary pane share of the split display width (matches CoreApi.onCreateSplitDisplay). */
     @Volatile
@@ -142,7 +142,7 @@ object CarPlayInputBridge {
     fun injectEvent(event: MotionEvent) {
         try {
             if (event.pointerCount <= 0) {
-                Log.w(CarPlayConsts.TAG, "CarPlay touch dropped: empty pointer table")
+                Log.w(HostEncodeConsts.TAG, "CarPlay touch dropped: empty pointer table")
                 return
             }
             val x = event.getX(0).coerceIn(0f, 1f)
@@ -168,7 +168,7 @@ object CarPlayInputBridge {
 
             routeEventToPane(event)
         } catch (e: Throwable) {
-            Log.e(CarPlayConsts.TAG, "CarPlay touch inject failed", e)
+            Log.e(HostEncodeConsts.TAG, "CarPlay touch inject failed", e)
         } finally {
             event.recycle()
         }
@@ -209,7 +209,7 @@ object CarPlayInputBridge {
                     try {
                         CoreApi.hideIme()
                     } catch (e: Throwable) {
-                        Log.w(CarPlayConsts.TAG, "hideIme failed", e)
+                        Log.w(HostEncodeConsts.TAG, "hideIme failed", e)
                     }
                 }
                 return true
@@ -330,7 +330,7 @@ object CarPlayInputBridge {
                     chromeDownOnGrip = false
                     if (!chromeArmed) return false
                     Log.i(
-                        CarPlayConsts.TAG,
+                        HostEncodeConsts.TAG,
                         "divider arm x=$x y=$y grip=false ratio=$ratioAtDown fs=true",
                     )
                     return true
@@ -348,7 +348,7 @@ object CarPlayInputBridge {
                     // Only log near-misses so we can tune hit width without spamming.
                     if (abs(delta) <= half * 3f) {
                         Log.i(
-                            CarPlayConsts.TAG,
+                            HostEncodeConsts.TAG,
                             "divider miss x=$x y=$y deltaPx=$delta half=$half " +
                                 "ratio=$primaryRatio dpi=$dpi ${shellWidth()}x${shellHeight()}",
                         )
@@ -361,7 +361,7 @@ object CarPlayInputBridge {
                     chromeArmed = true
                     chromeDownOnGrip = true
                     Log.i(
-                        CarPlayConsts.TAG,
+                        HostEncodeConsts.TAG,
                         "divider arm x=$x y=$y grip=true ratio=$ratioAtDown fs=false",
                     )
                     return true
@@ -377,7 +377,7 @@ object CarPlayInputBridge {
                     SplitPane.DIVIDER_TAP_STACK_MIN_MS,
                 )
                 Log.i(
-                    CarPlayConsts.TAG,
+                    HostEncodeConsts.TAG,
                     "divider seam pending→pane x=$x y=$y ratio=$ratioAtDown",
                 )
                 return false
@@ -445,7 +445,7 @@ object CarPlayInputBridge {
                         seamLongPressFired = false
                         settleRatioOrFullscreen(x)
                         Log.i(
-                            CarPlayConsts.TAG,
+                            HostEncodeConsts.TAG,
                             "divider seam jump-drag (no MOVE) upX=$x settle",
                         )
                         return true
@@ -494,7 +494,7 @@ object CarPlayInputBridge {
         if (!seamPending) return
         stealSeamToChrome(startDrag = false, x = chromeDownX)
         seamLongPressFired = true
-        Log.i(CarPlayConsts.TAG, "divider seam long-press steal x=$chromeDownX y=$chromeDownY")
+        Log.i(HostEncodeConsts.TAG, "divider seam long-press steal x=$chromeDownX y=$chromeDownY")
     }
 
     /**
@@ -514,7 +514,7 @@ object CarPlayInputBridge {
             chromeDragging = true
             chromeLastX = x
             previewRatio(x)
-            Log.i(CarPlayConsts.TAG, "divider seam drag steal x=$x")
+            Log.i(HostEncodeConsts.TAG, "divider seam drag steal x=$x")
         }
     }
 
@@ -542,7 +542,7 @@ object CarPlayInputBridge {
         try {
             routeEventToPane(event)
         } catch (e: Throwable) {
-            Log.w(CarPlayConsts.TAG, "cancel pane after seam steal failed", e)
+            Log.w(HostEncodeConsts.TAG, "cancel pane after seam steal failed", e)
         } finally {
             event.recycle()
         }
@@ -636,9 +636,9 @@ object CarPlayInputBridge {
         primaryRatio = next
         try {
             CoreApi.swapSplitPanes()
-            Log.i(CarPlayConsts.TAG, "CarPlay divider tap → swap ratio=$next")
+            Log.i(HostEncodeConsts.TAG, "CarPlay divider tap → swap ratio=$next")
         } catch (e: Throwable) {
-            Log.w(CarPlayConsts.TAG, "swapSplitPanes failed", e)
+            Log.w(HostEncodeConsts.TAG, "swapSplitPanes failed", e)
         }
     }
 
@@ -663,17 +663,15 @@ object CarPlayInputBridge {
             // GL drawFrame also syncs ST buffers; hint immediately so the next
             // producer frames match the new VD sizes before the first post-settle tick.
             syncGlPaneBuffers(ratio)
-            Log.i(CarPlayConsts.TAG, "CarPlay divider settle ratio=$ratio")
+            Log.i(HostEncodeConsts.TAG, "CarPlay divider settle ratio=$ratio")
         } catch (e: Throwable) {
-            Log.w(CarPlayConsts.TAG, "setSplitRatio($ratio) failed", e)
+            Log.w(HostEncodeConsts.TAG, "setSplitRatio($ratio) failed", e)
         }
     }
 
     private fun syncGlPaneBuffers(ratio: Float) {
-        // HostRuntime for CarPlay; activeOrNull also covers AAP (no HostRuntime).
-        val gl = CarPlayHostRuntime.compositorOrNull()
-            ?: CarPlayGlCompositor.activeOrNull()
-            ?: return
+        // activeOrNull covers CarPlay HostRuntime and AAP bridge (both register on start).
+        val gl = CarPlayGlCompositor.activeOrNull() ?: return
         val w = shellWidthPx.coerceAtLeast(2)
         val h = shellHeightPx.coerceAtLeast(1)
         // Same dpi as HostRuntime / GlCompositor / VD (manual override or encode default).
@@ -689,9 +687,9 @@ object CarPlayInputBridge {
         fullscreenPane = pane
         try {
             CoreApi.setSplitFullscreen(pane)
-            Log.i(CarPlayConsts.TAG, "CarPlay enter fullscreen pane=$pane")
+            Log.i(HostEncodeConsts.TAG, "CarPlay enter fullscreen pane=$pane")
         } catch (e: Throwable) {
-            Log.w(CarPlayConsts.TAG, "setSplitFullscreen($pane) failed", e)
+            Log.w(HostEncodeConsts.TAG, "setSplitFullscreen($pane) failed", e)
         }
     }
 
@@ -703,9 +701,9 @@ object CarPlayInputBridge {
             // AA order: write ratio first, then clear fullscreen (one VD resize).
             CoreApi.setSplitRatio(clamped)
             CoreApi.setSplitFullscreen(SplitPane.FULLSCREEN_NONE)
-            Log.i(CarPlayConsts.TAG, "CarPlay exit fullscreen ratio=$clamped")
+            Log.i(HostEncodeConsts.TAG, "CarPlay exit fullscreen ratio=$clamped")
         } catch (e: Throwable) {
-            Log.w(CarPlayConsts.TAG, "exit fullscreen failed", e)
+            Log.w(HostEncodeConsts.TAG, "exit fullscreen failed", e)
         }
     }
 
@@ -838,7 +836,7 @@ object CarPlayInputBridge {
         try {
             CoreApi.touchPane(pane, out)
         } catch (e: Throwable) {
-            Log.w(CarPlayConsts.TAG, "pane end inject failed pane=$pane", e)
+            Log.w(HostEncodeConsts.TAG, "pane end inject failed pane=$pane", e)
         } finally {
             out.recycle()
         }
@@ -908,12 +906,12 @@ object CarPlayInputBridge {
                 CoreApi.touchPane(injectPane, out)
                 true
             } catch (e: Throwable) {
-                Log.e(CarPlayConsts.TAG, "touchPane($injectPane) from CarPlay failed", e)
+                Log.e(HostEncodeConsts.TAG, "touchPane($injectPane) from CarPlay failed", e)
                 false
             }
             if (outMasked != MotionEvent.ACTION_MOVE && !ok) {
                 Log.w(
-                    CarPlayConsts.TAG,
+                    HostEncodeConsts.TAG,
                     "CarPlay pane touch dropped pane=$injectPane action=$outMasked n=${out.pointerCount}",
                 )
             }

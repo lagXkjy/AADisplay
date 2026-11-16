@@ -5,8 +5,8 @@ import android.util.Log
 import android.view.MotionEvent
 import io.github.nitsuya.aa.display.carplay.CarPlayConsts
 import io.github.nitsuya.aa.display.carplay.CarPlayWheelController
-import io.github.nitsuya.aa.display.carplay.TouchGestureClock
-import io.github.nitsuya.aa.display.carplay.buildMultiPointerEvent
+import io.github.nitsuya.aa.display.media.host.TouchGestureClock
+import io.github.nitsuya.aa.display.media.host.buildMultiPointerEvent
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.net.InetAddress

@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.carplay
+package io.github.nitsuya.aa.display.media.host
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -13,7 +13,8 @@ import io.github.nitsuya.aa.display.util.AABroadcastConst
  * IME pane for the Host encode canvas (CarPlay + AAP). [SplitImeController]
  * broadcasts [AABroadcastConst.ACTION_IME_VISIBILITY]; [CarPlayGlCompositor]
  * paints the chip and [CarPlayInputBridge] hit-tests it. Bound from
- * [CarPlayHostRuntime] / [io.github.nitsuya.aa.display.aap.AapDisplayBridge].
+ * [io.github.nitsuya.aa.display.carplay.CarPlayHostRuntime] /
+ * [io.github.nitsuya.aa.display.aap.AapDisplayBridge].
  */
 internal object CarPlayImeChip {
     @Volatile

@@ -6,12 +6,12 @@ import android.os.Looper
 import android.util.Log
 import android.view.Display
 import io.github.nitsuya.aa.display.CoreApi
-import io.github.nitsuya.aa.display.carplay.CarPlayAppPickerOverlay
+import io.github.nitsuya.aa.display.media.host.CarPlayAppPickerOverlay
 import io.github.nitsuya.aa.display.carplay.CarPlayConsts
-import io.github.nitsuya.aa.display.carplay.CarPlayGlCompositor
-import io.github.nitsuya.aa.display.carplay.CarPlayImeChip
-import io.github.nitsuya.aa.display.carplay.CarPlayInputBridge
-import io.github.nitsuya.aa.display.carplay.CarPlayVideoEncoder
+import io.github.nitsuya.aa.display.media.host.CarPlayGlCompositor
+import io.github.nitsuya.aa.display.media.host.CarPlayImeChip
+import io.github.nitsuya.aa.display.media.host.CarPlayInputBridge
+import io.github.nitsuya.aa.display.media.host.CarPlayVideoEncoder
 import io.github.nitsuya.aa.display.egress.ProjectionSessionGate
 import io.github.nitsuya.aa.display.ui.aa.split.SplitPane
 import io.github.nitsuya.aa.display.util.LastSplitStore

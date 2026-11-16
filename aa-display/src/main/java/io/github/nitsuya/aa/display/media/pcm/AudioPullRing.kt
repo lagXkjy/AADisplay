@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.util
+package io.github.nitsuya.aa.display.media.pcm
 
 import android.os.Process
 import java.util.concurrent.CountDownLatch

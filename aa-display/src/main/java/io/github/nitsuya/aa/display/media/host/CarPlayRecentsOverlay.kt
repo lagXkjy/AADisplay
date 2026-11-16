@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.carplay
+package io.github.nitsuya.aa.display.media.host
 
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -26,7 +26,7 @@ import kotlin.math.hypot
  * CarPlay touches are consumed by [onTouch].
  */
 object CarPlayRecentsOverlay {
-    private val TAG = CarPlayConsts.TAG
+    private val TAG = HostEncodeConsts.TAG
 
     private const val PHONE_MAX = 8
 
@@ -208,8 +208,8 @@ object CarPlayRecentsOverlay {
         if (!visible.get()) return false
         if (action != MotionEvent.ACTION_UP) return true
 
-        val w = CarPlayConsts.ENCODE_WIDTH.toFloat().coerceAtLeast(1f)
-        val h = CarPlayConsts.ENCODE_HEIGHT.toFloat().coerceAtLeast(1f)
+        val w = HostEncodeConsts.ENCODE_WIDTH.toFloat().coerceAtLeast(1f)
+        val h = HostEncodeConsts.ENCODE_HEIGHT.toFloat().coerceAtLeast(1f)
 
         val col = when {
             xNorm < 1f / 3f -> 0

@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.carplay
+package io.github.nitsuya.aa.display.media.host
 
 import android.content.Context
 import android.content.Intent
@@ -41,7 +41,7 @@ import kotlin.math.max
  * — no third-party UI library on the encode canvas.
  */
 object CarPlayAppPickerOverlay {
-    private val TAG = CarPlayConsts.TAG
+    private val TAG = HostEncodeConsts.TAG
 
     private const val COLS = 6
     private const val ICON_BMP_SIZE = 128

@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.carplay
+package io.github.nitsuya.aa.display.media.host
 
 import android.graphics.Bitmap
 import androidx.core.graphics.scale
@@ -45,10 +45,10 @@ class CarPlayVideoEncoder(
 
     /** Frames dropped for back-pressure (converter busy / surface unusable), since process start. */
     fun dropCount(): Long = droppedFrames.get()
-    private var width = CarPlayConsts.DEFAULT_VIDEO_WIDTH
-    private var height = CarPlayConsts.DEFAULT_VIDEO_HEIGHT
+    private var width = HostEncodeConsts.DEFAULT_VIDEO_WIDTH
+    private var height = HostEncodeConsts.DEFAULT_VIDEO_HEIGHT
     @Volatile
-    private var fps = CarPlayConsts.DEFAULT_VIDEO_FPS
+    private var fps = HostEncodeConsts.DEFAULT_VIDEO_FPS
     private var frameIndex = 0L
 
     // Buffer-input mode: rotating conversion slots; the pump fills the opposite slot the
@@ -69,7 +69,7 @@ class CarPlayVideoEncoder(
     @Volatile
     private var converterGen = 0
 
-    fun start(width: Int, height: Int, fps: Int = CarPlayConsts.DEFAULT_VIDEO_FPS) {
+    fun start(width: Int, height: Int, fps: Int = HostEncodeConsts.DEFAULT_VIDEO_FPS) {
         stop()
         // CSM ScreenH264Encoder configures MediaCodec at /info pixels as-is
         // (Audi 1412×654). Forcing 16-align made SPS disagree with SETUP/CONFIG.
@@ -86,7 +86,7 @@ class CarPlayVideoEncoder(
         val encoder = try {
             MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         } catch (e: Throwable) {
-            Log.e(CarPlayConsts.TAG, "AVC encoder create failed", e)
+            Log.e(HostEncodeConsts.TAG, "AVC encoder create failed", e)
             return
         }
         // Surface input: configure(COLOR_FormatSurface) → createInputSurface → start.
@@ -110,7 +110,7 @@ class CarPlayVideoEncoder(
             encoder.start()
             true
         } catch (e: Throwable) {
-            Log.w(CarPlayConsts.TAG, "AVC surface input unavailable; buffer mode", e)
+            Log.w(HostEncodeConsts.TAG, "AVC surface input unavailable; buffer mode", e)
             try {
                 surface?.release()
             } catch (_: Throwable) {
@@ -145,7 +145,7 @@ class CarPlayVideoEncoder(
                 encoder.configure(bufferFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 encoder.start()
             } catch (e: Throwable) {
-                Log.e(CarPlayConsts.TAG, "AVC encoder cannot support advertised dimensions", e)
+                Log.e(HostEncodeConsts.TAG, "AVC encoder cannot support advertised dimensions", e)
                 try {
                     encoder.release()
                 } catch (_: Throwable) {
@@ -166,7 +166,7 @@ class CarPlayVideoEncoder(
         }
         thread(name = "carplay-avc-drain", isDaemon = true) { drainLoop(encoder) }
         Log.i(
-            CarPlayConsts.TAG,
+            HostEncodeConsts.TAG,
             "AVC encoder ${this.width}x${this.height}@${this.fps}fps " +
                 "input=${if (surface != null) "surface" else "buffer"}",
         )
@@ -185,7 +185,7 @@ class CarPlayVideoEncoder(
      * True when already running at the given size + rate — lets callers skip
      * redundant restarts, including the 60→30 degrade re-arm.
      */
-    fun isRunningAt(width: Int, height: Int, fps: Int = CarPlayConsts.DEFAULT_VIDEO_FPS): Boolean =
+    fun isRunningAt(width: Int, height: Int, fps: Int = HostEncodeConsts.DEFAULT_VIDEO_FPS): Boolean =
         running.get() &&
             this.width == width.coerceAtLeast(16) &&
             this.height == height.coerceAtLeast(16) &&
@@ -199,9 +199,9 @@ class CarPlayVideoEncoder(
             val params = Bundle()
             params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
             encoder.setParameters(params)
-            Log.i(CarPlayConsts.TAG, "AVC requestKeyFrame")
+            Log.i(HostEncodeConsts.TAG, "AVC requestKeyFrame")
         } catch (e: Throwable) {
-            Log.w(CarPlayConsts.TAG, "AVC requestKeyFrame failed", e)
+            Log.w(HostEncodeConsts.TAG, "AVC requestKeyFrame failed", e)
         }
     }
 
@@ -232,7 +232,7 @@ class CarPlayVideoEncoder(
         } catch (e: Throwable) {
             droppedFrames.incrementAndGet()
             if (!surfaceFrameFailLogged.compareAndSet(false, true)) return
-            Log.w(CarPlayConsts.TAG, "AVC surface canvas unusable — surface input will drop frames", e)
+            Log.w(HostEncodeConsts.TAG, "AVC surface canvas unusable — surface input will drop frames", e)
         }
     }
 
@@ -294,7 +294,7 @@ class CarPlayVideoEncoder(
             try {
                 convertSlot(slotIndex)
             } catch (e: Throwable) {
-                Log.e(CarPlayConsts.TAG, "AVC convert failed", e)
+                Log.e(HostEncodeConsts.TAG, "AVC convert failed", e)
             } finally {
                 // The ARGD slot is free for the pump to refill once the conversion finished.
                 converterBusy = false
@@ -311,7 +311,7 @@ class CarPlayVideoEncoder(
             val now = android.os.SystemClock.uptimeMillis()
             if (now - lastStat > 30_000) {
                 Log.i(
-                    CarPlayConsts.TAG,
+                    HostEncodeConsts.TAG,
                     "AVC worker ${(iters * 1000.0 / (now - lastStat)).toInt()}fps " +
                         "convertAvg=${sumConvert / iters}ms dequeueWaitAvg=${sumDequeue / iters}ms",
                 )
@@ -331,7 +331,7 @@ class CarPlayVideoEncoder(
                 frameIndex++
                 encoder.queueInputBuffer(inIndex, 0, nv12.size, pts, 0)
             } catch (e: Throwable) {
-                Log.e(CarPlayConsts.TAG, "queueInputBuffer failed", e)
+                Log.e(HostEncodeConsts.TAG, "queueInputBuffer failed", e)
             }
         }
         converterBusy = false
@@ -373,7 +373,7 @@ class CarPlayVideoEncoder(
                 drainOnce(encoder, info)
             } catch (e: Throwable) {
                 if (!drainFailLogged.compareAndSet(false, true)) continue
-                Log.w(CarPlayConsts.TAG, "AVC drain loop stopping (codec released mid-drain?)", e)
+                Log.w(HostEncodeConsts.TAG, "AVC drain loop stopping (codec released mid-drain?)", e)
                 break
             }
         }
@@ -390,7 +390,7 @@ class CarPlayVideoEncoder(
             outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> return
             outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                 try {
-                    Log.i(CarPlayConsts.TAG, "AVC output format ${encoder.outputFormat}")
+                    Log.i(HostEncodeConsts.TAG, "AVC output format ${encoder.outputFormat}")
                 } catch (_: Throwable) {
                     // Codec released between dequeue and getOutputFormat — ignore.
                 }
@@ -406,7 +406,7 @@ class CarPlayVideoEncoder(
                             if (info.offset + info.size > buffer.capacity()) {
                                 if (!drainedBadOutputLogged.compareAndSet(false, true)) {
                                     Log.w(
-                                        CarPlayConsts.TAG,
+                                        HostEncodeConsts.TAG,
                                         "AVC drop bad output offset=${info.offset} " +
                                             "size=${info.size} cap=${buffer.capacity()}",
                                     )
@@ -425,7 +425,7 @@ class CarPlayVideoEncoder(
                             }
                         }
                     } catch (e: Throwable) {
-                        Log.e(CarPlayConsts.TAG, "AVC drain failed", e)
+                        Log.e(HostEncodeConsts.TAG, "AVC drain failed", e)
                     } finally {
                         try {
                             encoder.releaseOutputBuffer(outIndex, false)
@@ -460,7 +460,7 @@ class CarPlayVideoEncoder(
         converterThread?.interrupt()
         converterThread = null
         frameIndex = 0L
-        fps = CarPlayConsts.DEFAULT_VIDEO_FPS
+        fps = HostEncodeConsts.DEFAULT_VIDEO_FPS
     }
 
     /** CSM ScreenH264Encoder.bitrateFor — floor 8 Mbps, soft cap w×h×3.6. */
@@ -483,9 +483,9 @@ class CarPlayVideoEncoder(
             val params = Bundle()
             params.putInt(MediaFormat.KEY_BIT_RATE, bps)
             encoder.setParameters(params)
-            Log.i(CarPlayConsts.TAG, "AVC bitrate → ${bps / 1_000_000}M")
+            Log.i(HostEncodeConsts.TAG, "AVC bitrate → ${bps / 1_000_000}M")
         } catch (e: Throwable) {
-            Log.w(CarPlayConsts.TAG, "AVC setBitrate failed", e)
+            Log.w(HostEncodeConsts.TAG, "AVC setBitrate failed", e)
         }
     }
 
@@ -496,10 +496,10 @@ class CarPlayVideoEncoder(
         // CSM Audi.11: High + real IDRs (i-frame-interval=1). High + intra-refresh
         // (I_FRAME_INTERVAL=-1) produced tiny non-IDR "keyframes" Audi never showed.
         applyHighProfile(format)
-        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, CarPlayConsts.I_FRAME_INTERVAL_SEC)
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, HostEncodeConsts.I_FRAME_INTERVAL_SEC)
         Log.i(
-            CarPlayConsts.TAG,
-            "AVC gop=${CarPlayConsts.I_FRAME_INTERVAL_SEC}s profile=High " +
+            HostEncodeConsts.TAG,
+            "AVC gop=${HostEncodeConsts.I_FRAME_INTERVAL_SEC}s profile=High " +
                 "bitrate=${bitrateFor(rate)}",
         )
         format.setInteger(MediaFormat.KEY_CAPTURE_RATE, rate)
@@ -533,7 +533,7 @@ class CarPlayVideoEncoder(
                 requiredAvcLevel(width, height, fps),
             )
         } catch (_: Throwable) {
-            Log.w(CarPlayConsts.TAG, "AVC High@level hint rejected; codec default")
+            Log.w(HostEncodeConsts.TAG, "AVC High@level hint rejected; codec default")
         }
     }
 

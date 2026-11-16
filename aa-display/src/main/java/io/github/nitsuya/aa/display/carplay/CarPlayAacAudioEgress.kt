@@ -9,7 +9,7 @@ import io.github.nitsuya.aa.display.CoreApi
 import io.github.nitsuya.aa.display.carplay.protocol.BinaryPlist
 import io.github.nitsuya.aa.display.carplay.protocol.HkdfSha512
 import io.github.nitsuya.aa.display.carplay.protocol.RtspMessage
-import io.github.nitsuya.aa.display.util.AudioPullRing
+import io.github.nitsuya.aa.display.media.pcm.AudioPullRing
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress

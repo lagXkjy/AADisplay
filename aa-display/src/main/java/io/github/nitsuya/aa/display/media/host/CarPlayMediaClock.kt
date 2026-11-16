@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.carplay
+package io.github.nitsuya.aa.display.media.host
 
 import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicLong

@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.carplay
+package io.github.nitsuya.aa.display.media.host
 
 import android.graphics.Bitmap
 import androidx.core.graphics.createBitmap
@@ -29,8 +29,8 @@ import java.util.concurrent.atomic.AtomicReference
  * to ~10–15 Hz.
  *
  * The delivered frame rate is reported every 10 s through [onRateReport] so the session
- * can drop the supply to [CarPlayConsts.DEGRADED_VIDEO_FPS] when the link cannot hold
- * [CarPlayConsts.DEFAULT_VIDEO_FPS].
+ * can drop the supply to [HostEncodeConsts.DEGRADED_VIDEO_FPS] when the link cannot hold
+ * [HostEncodeConsts.DEFAULT_VIDEO_FPS].
  */
 class FrameEgressTee {
     /** (targetFps, actualFps) after each 10 s evaluation window. */
@@ -41,10 +41,10 @@ class FrameEgressTee {
     private val glExclusive = AtomicBoolean(false)
     private val outBitmap = AtomicReference<Bitmap?>(null)
     private var encoder: CarPlayVideoEncoder? = null
-    private var width = CarPlayConsts.DEFAULT_VIDEO_WIDTH
-    private var height = CarPlayConsts.DEFAULT_VIDEO_HEIGHT
-    private var fps = CarPlayConsts.DEFAULT_VIDEO_FPS
-    private var frameIntervalMs = 1_000L / CarPlayConsts.DEFAULT_VIDEO_FPS
+    private var width = HostEncodeConsts.DEFAULT_VIDEO_WIDTH
+    private var height = HostEncodeConsts.DEFAULT_VIDEO_HEIGHT
+    private var fps = HostEncodeConsts.DEFAULT_VIDEO_FPS
+    private var frameIntervalMs = 1_000L / HostEncodeConsts.DEFAULT_VIDEO_FPS
     private var frameIndex = 0
 
     private val deliveredFrames = AtomicInteger(0)
@@ -60,7 +60,7 @@ class FrameEgressTee {
             try {
                 scheduleFrame()
             } catch (e: Throwable) {
-                Log.e(CarPlayConsts.TAG, "FrameEgressTee pump failed", e)
+                Log.e(HostEncodeConsts.TAG, "FrameEgressTee pump failed", e)
             }
             evaluateRate()
             if (!running.get()) return
@@ -83,7 +83,7 @@ class FrameEgressTee {
      * Start/stop mutate state the pump thread reads; DiPlay re-SETUP drives them from
      * worker threads, so all mutation is serialized onto the main looper.
      */
-    fun start(encoder: CarPlayVideoEncoder, width: Int, height: Int, fps: Int = CarPlayConsts.DEFAULT_VIDEO_FPS) {
+    fun start(encoder: CarPlayVideoEncoder, width: Int, height: Int, fps: Int = HostEncodeConsts.DEFAULT_VIDEO_FPS) {
         val run = {
             startInternal(encoder, width, height, fps)
         }
@@ -92,7 +92,7 @@ class FrameEgressTee {
 
     private fun startInternal(encoder: CarPlayVideoEncoder, width: Int, height: Int, fps: Int): Unit {
         if (glExclusive.get()) {
-            Log.i(CarPlayConsts.TAG, "FrameEgressTee start skipped (glExclusive)")
+            Log.i(HostEncodeConsts.TAG, "FrameEgressTee start skipped (glExclusive)")
             return
         }
         stopInternal()
@@ -106,7 +106,7 @@ class FrameEgressTee {
         windowStart = SystemClock.uptimeMillis()
         running.set(true)
         startPumpThread()
-        Log.i(CarPlayConsts.TAG, "FrameEgressTee start ${width}x$height @${this.fps}fps feed=tee-canvas")
+        Log.i(HostEncodeConsts.TAG, "FrameEgressTee start ${width}x$height @${this.fps}fps feed=tee-canvas")
     }
 
     fun stop() {
@@ -139,7 +139,7 @@ class FrameEgressTee {
                 enc.encodeCanvas { drawTestPattern(it) }
                 deliveredFrames.incrementAndGet()
             } catch (e: Throwable) {
-                Log.e(CarPlayConsts.TAG, "FrameEgressTee pump failed", e)
+                Log.e(HostEncodeConsts.TAG, "FrameEgressTee pump failed", e)
             }
         } else {
             val b = outBitmap.get()?.takeIf { it.width == width && it.height == height && !it.isRecycled }
@@ -187,7 +187,7 @@ class FrameEgressTee {
                     handler.post(pumpTick)
                     Looper.loop()
                 } catch (e: Throwable) {
-                    if (running.get()) Log.e(CarPlayConsts.TAG, "FrameEgressTee pump thread died", e)
+                    if (running.get()) Log.e(HostEncodeConsts.TAG, "FrameEgressTee pump thread died", e)
                 } finally {
                     pumpHandler = null
                 }
@@ -197,7 +197,7 @@ class FrameEgressTee {
             isDaemon = true
             priority = Thread.MAX_PRIORITY
             uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, e ->
-                if (running.get()) Log.e(CarPlayConsts.TAG, "FrameEgressTee pump uncaught", e)
+                if (running.get()) Log.e(HostEncodeConsts.TAG, "FrameEgressTee pump uncaught", e)
             }
         }
         pumpThread = t
@@ -215,7 +215,7 @@ class FrameEgressTee {
         frameIndex++
         if (frameIndex % 3 == 0) {
             Log.i(
-                CarPlayConsts.TAG,
+                HostEncodeConsts.TAG,
                 "FrameEgressTee rate ~${"%.1f".format(actual)}fps target=${encoder?.currentFps() ?: fps} " +
                     "encDrops=${encoder?.dropCount() ?: 0L}",
             )
