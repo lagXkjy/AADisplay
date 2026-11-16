@@ -219,7 +219,7 @@ Debug 联调可 `adb install -r aa-display/build/outputs/apk/debug/aa-display-*.
 
 ### 车机 Recent 任务列
 
-- `media/host/CarPlayRecentsOverlay.kt`（Host GL 三列 Recents）
+- `media/host/HostRecentsOverlay.kt`（Host GL 三列 Recents）
 - 入口：分屏分隔条 / peel 长按
 
 ### 扩展 IPC
@@ -253,7 +253,7 @@ Debug 联调可 `adb install -r aa-display/build/outputs/apk/debug/aa-display-*.
 | 仪表横条歌词 | `xposed/cluster/ClusterLyricMirror.kt`；AAP `AapNowPlaying` / CarPlay NP |
 | 音视频单发声 / 三源仪表 | `util/AvMediaArbiter.kt`、`util/MusicAppClassifier.kt`；`SplitBuriedPlayback` |
 | **仪表歌词换句 / 0:00 / 跳秒（试验备忘）** | [docs/CLUSTER_LYRIC_CLOCK.md](docs/CLUSTER_LYRIC_CLOCK.md) |
-| 车机画面与触控（AAP/CP） | `media/host`（`CarPlayGlCompositor` / `CarPlayInputBridge`）、`aap/AapDisplayBridge`、`carplay/CarPlayHostRuntime` |
+| 车机画面与触控（AAP/CP） | `media/host`（`HostGlCompositor` / `HostInputBridge`）、`aap/AapDisplayBridge`、`carplay/CarPlayHostRuntime` |
 | 车机画面与触控（遗留 Car SDK 壳） | **已删除**；见 [docs/GEARHEAD_LEGACY.md](docs/GEARHEAD_LEGACY.md) |
 | 显示会话策略（Delay Destroy / keep-awake） | `ui/window/DisplaySessionPolicy.kt` |
 | 虚拟屏多应用栈（Max 3） | `ui/aa/split/PaneAppStack.kt`、`SplitDisplayController.kt` 及同目录协作类 |

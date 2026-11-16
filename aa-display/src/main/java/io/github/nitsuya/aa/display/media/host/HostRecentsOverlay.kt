@@ -25,7 +25,7 @@ import kotlin.math.hypot
  * Opened by divider / peel long-press or wheel PREVIOUS long-press. While open, all
  * CarPlay touches are consumed by [onTouch].
  */
-object CarPlayRecentsOverlay {
+object HostRecentsOverlay {
     private val TAG = HostEncodeConsts.TAG
 
     private const val PHONE_MAX = 8
@@ -230,7 +230,7 @@ object CarPlayRecentsOverlay {
         // Bottom「添加应用」(pane columns only) — fixed like AA btn_add_app_*.
         if (pane >= 0 && yNorm in addBtnTopNorm()..(addBtnTopNorm() + ADD_BTN_H)) {
             close()
-            CarPlayAppPickerOverlay.show(pane)
+            HostAppPickerOverlay.show(pane)
             return true
         }
 

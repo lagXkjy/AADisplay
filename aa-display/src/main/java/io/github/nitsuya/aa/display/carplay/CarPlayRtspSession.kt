@@ -1,6 +1,6 @@
 package io.github.nitsuya.aa.display.carplay
 
-import io.github.nitsuya.aa.display.media.host.CarPlayMediaClock
+import io.github.nitsuya.aa.display.media.host.MediaClock
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
@@ -592,7 +592,7 @@ class CarPlayRtspSession(
         aacLocalControl?.let { runCatching { it.close() } }
         aacLocalControl = null
         CarPlayWheelController.setEnabled(false)
-        CarPlayMediaClock.clear()
+        MediaClock.clear()
         Log.i(CarPlayConsts.TAG, "releaseMediaStreams reason=$reason")
         // rtsp-stop is FGS/session teardown, which restores volume itself.
         if (reason != "rtsp-stop") {
@@ -1352,7 +1352,7 @@ class CarPlayRtspSession(
         ) ?: return false
         screenEgress.getAndSet(egress)?.close()
         // Shared A/V timeline — must start before encoder + audio pumps.
-        CarPlayMediaClock.reset()
+        MediaClock.reset()
         // Drop stale SPS/PPS from the pre-SETUP encoder. Refresh the codec *before*
         // arming streaming so ensureEncoder's live-stream gate does not block this one
         // intentional restart; never wire an old High-profile avcC (Audi black + ~8s kill).

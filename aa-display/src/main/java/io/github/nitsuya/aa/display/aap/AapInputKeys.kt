@@ -8,14 +8,14 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent as AndroidKeyEvent
 import io.github.nitsuya.aa.display.CoreApi
-import io.github.nitsuya.aa.display.media.host.CarPlayRecentsOverlay
+import io.github.nitsuya.aa.display.media.host.HostRecentsOverlay
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * AAP [KeyEvent] → AADisplay actions, matching [io.github.nitsuya.aa.display.carplay.CarPlayWheelController]:
  * short MEDIA_* → [CoreApi.pressKey] (AvMediaArbiter session target);
  * long NEXT/FF → [CoreApi.swapSplitPanes];
- * long PREV/REWIND → [CarPlayRecentsOverlay.toggle].
+ * long PREV/REWIND → [HostRecentsOverlay.toggle].
  */
 class AapInputKeys(@Suppress("UNUSED_PARAMETER") context: Context) {
     private val handler = Handler(Looper.getMainLooper())
@@ -100,7 +100,7 @@ class AapInputKeys(@Suppress("UNUSED_PARAMETER") context: Context) {
                 Log.i(AapConsts.TAG, "AapInput long NEXT → swap held=${heldMs}ms")
             }
             isPrevSide(keyCode) -> {
-                CarPlayRecentsOverlay.toggle()
+                HostRecentsOverlay.toggle()
                 Log.i(AapConsts.TAG, "AapInput long PREV → recents held=${heldMs}ms")
             }
             else -> pressMediaOrNav(keyCode)

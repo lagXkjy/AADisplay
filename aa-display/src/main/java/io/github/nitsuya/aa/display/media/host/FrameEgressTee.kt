@@ -14,14 +14,14 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Paints a test pattern into [CarPlayVideoEncoder] at a fixed supply cadence.
+ * Paints a test pattern into [HostVideoEncoder] at a fixed supply cadence.
  *
- * Temporary Canvas fallback only. CarPlay video is exclusive to [CarPlayGlCompositor]
+ * Temporary Canvas fallback only. CarPlay video is exclusive to [HostGlCompositor]
  * (Host). Until Host attaches, this pump keeps the encoder fed so a SETUP that races
  * Host boot is not a black stream.
  *
  * Host GPU path owns the encoder Surface when [setGlExclusive] is true — this tee must
- * not [CarPlayVideoEncoder.encodeCanvas] then.
+ * not [HostVideoEncoder.encodeCanvas] then.
  *
  * Scheduling: a dedicated pump thread with its own [Looper] posts one frame every
  * `1000/fps` ms via [Handler] — **not** [android.view.Choreographer]. Host-only /
@@ -40,7 +40,7 @@ class FrameEgressTee {
     private val running = AtomicBoolean(false)
     private val glExclusive = AtomicBoolean(false)
     private val outBitmap = AtomicReference<Bitmap?>(null)
-    private var encoder: CarPlayVideoEncoder? = null
+    private var encoder: HostVideoEncoder? = null
     private var width = HostEncodeConsts.DEFAULT_VIDEO_WIDTH
     private var height = HostEncodeConsts.DEFAULT_VIDEO_HEIGHT
     private var fps = HostEncodeConsts.DEFAULT_VIDEO_FPS
@@ -71,7 +71,7 @@ class FrameEgressTee {
     }
 
     /**
-     * When true, Host [CarPlayGlCompositor] owns the encoder Surface — [start] is a no-op
+     * When true, Host [HostGlCompositor] owns the encoder Surface — [start] is a no-op
      * and any in-flight pump stops so Canvas and GLES never contend.
      */
     fun setGlExclusive(exclusive: Boolean) {
@@ -83,14 +83,14 @@ class FrameEgressTee {
      * Start/stop mutate state the pump thread reads; DiPlay re-SETUP drives them from
      * worker threads, so all mutation is serialized onto the main looper.
      */
-    fun start(encoder: CarPlayVideoEncoder, width: Int, height: Int, fps: Int = HostEncodeConsts.DEFAULT_VIDEO_FPS) {
+    fun start(encoder: HostVideoEncoder, width: Int, height: Int, fps: Int = HostEncodeConsts.DEFAULT_VIDEO_FPS) {
         val run = {
             startInternal(encoder, width, height, fps)
         }
         if (isMainLooper()) run() else mainHandler.post(run)
     }
 
-    private fun startInternal(encoder: CarPlayVideoEncoder, width: Int, height: Int, fps: Int): Unit {
+    private fun startInternal(encoder: HostVideoEncoder, width: Int, height: Int, fps: Int): Unit {
         if (glExclusive.get()) {
             Log.i(HostEncodeConsts.TAG, "FrameEgressTee start skipped (glExclusive)")
             return

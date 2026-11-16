@@ -441,7 +441,7 @@ class CoreManagerService private constructor() : ICoreManager.Stub() {
 
         fun showHidRecentTask(): Boolean {
             return try {
-                // Host Recents is drawn in-app (CarPlayRecentsOverlay); no Car SDK shell.
+                // Host Recents is drawn in-app (HostRecentsOverlay); no Car SDK shell.
                 // Bump [hidOpenRecentsSeq] so Host GL opens the overlay (cross-process).
                 setAaUiShellCapture(true)
                 hidOpenRecentsSeq++
@@ -489,7 +489,7 @@ class CoreManagerService private constructor() : ICoreManager.Stub() {
         /** Locked peel tap-flip — broadcast is slow under keyguard; Host GL pulls each frame. */
         @Volatile private var lockedFullscreenFlipSeq = 0
         @Volatile private var lockedFullscreenFlipPane = SplitPane.FULLSCREEN_NONE
-        /** Host [CarPlayRecentsOverlay.open] request from system_server HID chrome. */
+        /** Host [HostRecentsOverlay.open] request from system_server HID chrome. */
         @Volatile private var hidOpenRecentsSeq = 0
 
         fun publishHidCursorState(visible: Boolean, x: Float = 0f, y: Float = 0f) {

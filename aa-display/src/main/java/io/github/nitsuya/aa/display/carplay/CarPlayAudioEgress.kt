@@ -1,6 +1,6 @@
 package io.github.nitsuya.aa.display.carplay
 
-import io.github.nitsuya.aa.display.media.host.CarPlayMediaClock
+import io.github.nitsuya.aa.display.media.host.MediaClock
 import android.os.Process
 import android.util.Log
 import io.github.nitsuya.aa.display.CoreApi
@@ -129,11 +129,11 @@ class CarPlayAudioEgress(
         var pullFailLogged = false
         var lastShortLogMs = 0L
         var lastMildLateLogMs = 0L
-        CarPlayMediaClock.ensureRunning()
+        MediaClock.ensureRunning()
         // Seed RTP from the shared media clock (same epoch as screen NTP), then advance
         // by exactly one packet of samples. Wall-clock RTP on every packet makes DiPlay
         // insert silence whenever the TX thread runs late (resync / Binder stall).
-        var rtpTimestamp = CarPlayMediaClock.rtpTimestamp(profile.sampleRate)
+        var rtpTimestamp = MediaClock.rtpTimestamp(profile.sampleRate)
         // Session-live arms capture before RTSP audio SETUP; the ring fills to LIVE_*
         // while phone mute is already on. Flush that pre-TX backlog so DiPlay does not
         // start ~100–200ms behind the phone tap.
@@ -273,7 +273,7 @@ class CarPlayAudioEgress(
                     Log.i(
                         CarPlayConsts.TAG,
                         "CarPlay ${profile.label} audio packet=$packets bytes=${datagram.size} " +
-                            "ts=$timestamp clockMs=${CarPlayMediaClock.videoTimestampNs() / 1_000_000L} " +
+                            "ts=$timestamp clockMs=${MediaClock.videoTimestampNs() / 1_000_000L} " +
                             "pulled=${pulledTotal / 1024}KB " +
                             "avail=${ring.availableBytes}B ringDrop=${ring.droppedBytes}B",
                     )

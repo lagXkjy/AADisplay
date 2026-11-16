@@ -6,7 +6,7 @@ import aap_protobuf.service.media.sink.message.AudioStreamTypeOuterClass.AudioSt
 import android.os.Process
 import android.util.Log
 import io.github.nitsuya.aa.display.CoreApi
-import io.github.nitsuya.aa.display.media.host.CarPlayMediaClock
+import io.github.nitsuya.aa.display.media.host.MediaClock
 import io.github.nitsuya.aa.display.media.pcm.AudioPullRing
 import net.prototux.aare.aap.channels.AudioChannel
 import java.util.concurrent.atomic.AtomicBoolean
@@ -211,10 +211,10 @@ class AapAudioEgress {
         }
         if (!mediaPumping.compareAndSet(false, true)) return
         MEDIA.ring.start()
-        // Video pts rides CarPlayMediaClock (elapsedRealtime epoch, keeps running through
+        // Video pts rides MediaClock (elapsedRealtime epoch, keeps running through
         // device sleep); audio ts must share the same domain or every sleep episode
         // accumulates A/V offset (audio lagged the picture by total slept time).
-        CarPlayMediaClock.ensureRunning()
+        MediaClock.ensureRunning()
         try {
             ch.startPlayback()
         } catch (e: Throwable) {
@@ -251,7 +251,7 @@ class AapAudioEgress {
         }
         if (!guidancePumping.compareAndSet(false, true)) return
         GUIDANCE.ring.start()
-        CarPlayMediaClock.ensureRunning()
+        MediaClock.ensureRunning()
         try {
             ch.startPlayback()
         } catch (e: Throwable) {
@@ -365,7 +365,7 @@ class AapAudioEgress {
                     System.arraycopy(scratch, 0, packet, 10, n)
                     pulledTotal += n
                 }
-                val tsUs = CarPlayMediaClock.videoTimestampNs() / 1_000L
+                val tsUs = MediaClock.videoTimestampNs() / 1_000L
                 channel.sendPcm(packet, 10, bytesPerPacket, tsUs)
                 packets++
                 if (packets <= 3 || packets % 500 == 0) {

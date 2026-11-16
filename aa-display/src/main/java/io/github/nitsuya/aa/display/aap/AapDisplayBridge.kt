@@ -6,12 +6,12 @@ import android.os.Looper
 import android.util.Log
 import android.view.Display
 import io.github.nitsuya.aa.display.CoreApi
-import io.github.nitsuya.aa.display.media.host.CarPlayAppPickerOverlay
+import io.github.nitsuya.aa.display.media.host.HostAppPickerOverlay
 import io.github.nitsuya.aa.display.carplay.CarPlayConsts
-import io.github.nitsuya.aa.display.media.host.CarPlayGlCompositor
-import io.github.nitsuya.aa.display.media.host.CarPlayImeChip
-import io.github.nitsuya.aa.display.media.host.CarPlayInputBridge
-import io.github.nitsuya.aa.display.media.host.CarPlayVideoEncoder
+import io.github.nitsuya.aa.display.media.host.HostGlCompositor
+import io.github.nitsuya.aa.display.media.host.HostImeChip
+import io.github.nitsuya.aa.display.media.host.HostInputBridge
+import io.github.nitsuya.aa.display.media.host.HostVideoEncoder
 import io.github.nitsuya.aa.display.egress.ProjectionSessionGate
 import io.github.nitsuya.aa.display.ui.aa.split.SplitPane
 import io.github.nitsuya.aa.display.util.LastSplitStore
@@ -30,7 +30,7 @@ class AapDisplayBridge(
     private val main = Handler(Looper.getMainLooper())
     private val running = AtomicBoolean(false)
     @Volatile
-    private var compositor: CarPlayGlCompositor? = null
+    private var compositor: HostGlCompositor? = null
 
     @Volatile
     private var video: VideoChannel? = null
@@ -61,11 +61,11 @@ class AapDisplayBridge(
     @Volatile
     private var pendingCreateRatio = SplitPane.DEFAULT_RATIO
 
-    private val encoder = CarPlayVideoEncoder { bytes, ptsUs, key, config ->
-        val ch = video ?: return@CarPlayVideoEncoder
+    private val encoder = HostVideoEncoder { bytes, ptsUs, key, config ->
+        val ch = video ?: return@HostVideoEncoder
         if (config) {
             ch.sendCodecConfig(bytes, 0, bytes.size)
-            return@CarPlayVideoEncoder
+            return@HostVideoEncoder
         }
         // VideoChannel needs 10 bytes of headroom before the NAL payload. The wrapper
         // is pooled — aare returns it via the recycle callback after write / drop.
@@ -150,7 +150,7 @@ class AapDisplayBridge(
                 configured > 0 -> configured
                 else -> CarPlayConsts.ENCODE_UI_DENSITY_DPI
             }
-            CarPlayInputBridge.densityDpi = dpi
+            HostInputBridge.densityDpi = dpi
             compositor?.updateDensityDpi(dpi)
             boot()
         }
@@ -163,7 +163,7 @@ class AapDisplayBridge(
     /** CSM-derived bitrate for the current encode size/rate — adaptive ceiling. */
     fun baseVideoBitrate(): Int = encoder.baseBitrate()
 
-    /** Live [CarPlayVideoEncoder.setBitrate] for the AAP adaptive controller. */
+    /** Live [HostVideoEncoder.setBitrate] for the AAP adaptive controller. */
     fun setVideoBitrate(bps: Int) {
         main.post { encoder.setBitrate(bps) }
     }
@@ -211,8 +211,8 @@ class AapDisplayBridge(
                 .onFailure { Log.w(AapConsts.TAG, "pre-boot onDestroyDisplay failed", it) }
         }
         // Canvas picker loads launchables via PackageManager — same bind as CarPlay Host.
-        CarPlayAppPickerOverlay.bindContext(context)
-        CarPlayAppPickerOverlay.prefetch()
+        HostAppPickerOverlay.bindContext(context)
+        HostAppPickerOverlay.prefetch()
         // VD / touch / chrome live in the HUIG content rect; encoder stays at codec size
         // with black margin bands the HU crops away.
         val contentW = (width - widthMargin).coerceAtLeast(16)
@@ -220,7 +220,7 @@ class AapDisplayBridge(
         val insetX = widthMargin / 2
         val insetY = heightMargin / 2
         val paneW = (contentW / 2).coerceAtLeast(16)
-        val gl = CarPlayGlCompositor()
+        val gl = HostGlCompositor()
         try {
             gl.start(paneW, contentH, dpi)
             gl.setContentRect(insetX, insetY, contentW, contentH)
@@ -241,18 +241,18 @@ class AapDisplayBridge(
         compositor = gl
         // Phone BT mouse tip painted into Host chrome (AaDisplayActivity poll retired).
         gl.bindHidCursorDrawable(context)
-        // After GL is live — paint/hit-test 「收起键盘」 via CarPlayImeChip + InputBridge.
-        CarPlayImeChip.bind(context)
-        CarPlayInputBridge.shellWidthPx = contentW
-        CarPlayInputBridge.shellHeightPx = contentH
+        // After GL is live — paint/hit-test 「收起键盘」 via HostImeChip + InputBridge.
+        HostImeChip.bind(context)
+        HostInputBridge.shellWidthPx = contentW
+        HostInputBridge.shellHeightPx = contentH
         val snap = loadSnapshot()
         val ratio = (snap?.primaryRatio ?: 0.5f).coerceIn(SplitPane.MIN_RATIO, SplitPane.MAX_RATIO)
-        CarPlayInputBridge.primaryRatio = ratio
+        HostInputBridge.primaryRatio = ratio
         // Mirror CarPlayHostRuntime: seed Host GL fullscreen from snapshot so restore
         // cannot leave dual full buffers composited as split (black gutters / thin video).
         val fs = snap?.fullscreenPane?.takeIf { SplitPane.isFullscreenPane(it) }
             ?: SplitPane.FULLSCREEN_NONE
-        CarPlayInputBridge.fullscreenPane = fs
+        HostInputBridge.fullscreenPane = fs
         if (SplitPane.isFullscreenPane(fs)) {
             gl.syncPaneBuffers(contentW, contentW, contentH)
         } else {
@@ -352,14 +352,14 @@ class AapDisplayBridge(
             ?.takeIf { it > 0f }
             ?.coerceIn(SplitPane.MIN_RATIO, SplitPane.MAX_RATIO)
         if (ratio != null) {
-            CarPlayInputBridge.primaryRatio = ratio
+            HostInputBridge.primaryRatio = ratio
         }
         val fs = runCatching { CoreApi.getSplitFullscreenPane() }.getOrNull()
             ?: return
-        if (CarPlayInputBridge.fullscreenPane != fs) {
-            Log.i(AapConsts.TAG, "AapDisplayBridge sync fullscreen $fs (was ${CarPlayInputBridge.fullscreenPane})")
+        if (HostInputBridge.fullscreenPane != fs) {
+            Log.i(AapConsts.TAG, "AapDisplayBridge sync fullscreen $fs (was ${HostInputBridge.fullscreenPane})")
         }
-        CarPlayInputBridge.fullscreenPane = fs
+        HostInputBridge.fullscreenPane = fs
     }
 
     private fun maybeLaunchDefaults() {
@@ -393,10 +393,10 @@ class AapDisplayBridge(
             runCatching { CoreApi.setPaneSurface(SplitPane.PRIMARY, null) }
             runCatching { CoreApi.setPaneSurface(SplitPane.SECONDARY, null) }
             runCatching { CoreApi.onDestroyDisplay() }
-            CarPlayInputBridge.fullscreenPane = SplitPane.FULLSCREEN_NONE
-            CarPlayAppPickerOverlay.close()
-            CarPlayAppPickerOverlay.unbind()
-            CarPlayImeChip.unbind()
+            HostInputBridge.fullscreenPane = SplitPane.FULLSCREEN_NONE
+            HostAppPickerOverlay.close()
+            HostAppPickerOverlay.unbind()
+            HostImeChip.unbind()
         } else {
             Log.i(
                 AapConsts.TAG,

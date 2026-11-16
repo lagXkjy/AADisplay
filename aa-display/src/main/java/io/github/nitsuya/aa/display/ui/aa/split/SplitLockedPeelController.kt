@@ -196,7 +196,7 @@ internal class SplitLockedPeelController(private val c: SplitDisplayController) 
 
     private fun openRecent() {
         // Car SDK shell broadcast path deleted; Host GL Recents is opened in-app
-        // (CarPlayRecentsOverlay). Under keyguard, arm shell-capture + cursor reveal.
+        // (HostRecentsOverlay). Under keyguard, arm shell-capture + cursor reveal.
         try {
             CoreManagerService.showHidRecentTask()
             logDebug(SplitDisplayController.TAG, "lockedPeel long-press → showHidRecentTask")

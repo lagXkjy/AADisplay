@@ -9,7 +9,7 @@ Mac: CarPlay Simulator (Host/车机)
         │ 同 Wi-Fi（RTSP 控制 + 媒体流）
         ▼
 安卓真机: aa-display (Source/伪装 iPhone)
-  FrameEgressTee → CarPlayVideoEncoder(AVC)
+  FrameEgressTee → HostVideoEncoder(AVC)
   CarPlayRtspSession(服务器) + CarPlayBonjour(注册/发现) + CarPlayBluetoothLink(RFCOMM/iAP2)
 ```
 
@@ -64,7 +64,7 @@ Mac 上的 **CarPlay Simulator** 扮演 Host（车机），正好配对。⚠️
 
 ### L4 视频/音频流（最后做）
 
-AVC RTP + FairPlay 加密。先按 §4 抓真 iPhone 的 RTP 包格式（负载是否加密、加密模式、key 协商位置），再实现 `CarPlayVideoEncoder` 回调里的 RTP 组包。
+AVC RTP + FairPlay 加密。先按 §4 抓真 iPhone 的 RTP 包格式（负载是否加密、加密模式、key 协商位置），再实现 `HostVideoEncoder` 回调里的 RTP 组包。
 
 ## 4. 抓真 iPhone 基线（最重要的一次抓取）
 

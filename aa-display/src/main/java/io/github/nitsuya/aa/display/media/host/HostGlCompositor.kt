@@ -39,9 +39,9 @@ import java.util.concurrent.atomic.AtomicReference
  *
  * Replaces the CPU ImageReader → sticky Bitmap path that capped content refresh ≈30 Hz
  * and starved the Canvas pump. Render owns the encoder Surface exclusively while attached —
- * [FrameEgressTee] must not [CarPlayVideoEncoder.encodeCanvas] the same surface.
+ * [FrameEgressTee] must not [HostVideoEncoder.encodeCanvas] the same surface.
  */
-class CarPlayGlCompositor(
+class HostGlCompositor(
     /**
      * CarPlay host only: fully-static hold. While the composed output cannot have
      * changed (no OES arrivals + unchanged chrome key), skip redraw + swapBuffers —
@@ -211,7 +211,7 @@ class CarPlayGlCompositor(
             try {
                 drawFrame()
             } catch (e: Throwable) {
-                Log.e(HostEncodeConsts.TAG, "CarPlayGlCompositor draw failed", e)
+                Log.e(HostEncodeConsts.TAG, "HostGlCompositor draw failed", e)
             }
             evaluateRate()
             if (!running.get()) return
@@ -269,7 +269,7 @@ class CarPlayGlCompositor(
                 bootGl(paneWidth.coerceAtLeast(16), paneHeight.coerceAtLeast(16))
             } catch (e: Throwable) {
                 bootError = e
-                Log.e(HostEncodeConsts.TAG, "CarPlayGlCompositor boot failed", e)
+                Log.e(HostEncodeConsts.TAG, "HostGlCompositor boot failed", e)
                 running.set(false)
                 // The caller drops this compositor on the thrown error — release the
                 // partially-created GL state and quit the render thread, which would
@@ -292,7 +292,7 @@ class CarPlayGlCompositor(
         windowStart = SystemClock.uptimeMillis()
         Log.i(
             HostEncodeConsts.TAG,
-            "CarPlayGlCompositor start panes=${paneWidth}x$paneHeight dpi=${this.densityDpi} " +
+            "HostGlCompositor start panes=${paneWidth}x$paneHeight dpi=${this.densityDpi} " +
                 "primary=${primarySurfaceRef.get() != null}",
         )
     }
@@ -326,7 +326,7 @@ class CarPlayGlCompositor(
         forceFrames.addAndGet(3)
         Log.i(
             HostEncodeConsts.TAG,
-            "CarPlayGlCompositor contentRect=${contentLeft},${contentTop} " +
+            "HostGlCompositor contentRect=${contentLeft},${contentTop} " +
                 "${layoutW()}x${layoutH()} encode=${encodeWidth}x$encodeHeight",
         )
     }
@@ -393,10 +393,10 @@ class CarPlayGlCompositor(
                 ok.set(true)
                 Log.i(
                     HostEncodeConsts.TAG,
-                    "CarPlayGlCompositor attachEncoder ${encodeWidth}x$encodeHeight@${this.fps}fps",
+                    "HostGlCompositor attachEncoder ${encodeWidth}x$encodeHeight@${this.fps}fps",
                 )
             } catch (e: Throwable) {
-                Log.e(HostEncodeConsts.TAG, "CarPlayGlCompositor attachEncoder failed", e)
+                Log.e(HostEncodeConsts.TAG, "HostGlCompositor attachEncoder failed", e)
                 encoderAttached.set(false)
                 ok.set(false)
             }
@@ -413,7 +413,7 @@ class CarPlayGlCompositor(
                 }
             }
             if (!done.await(2, TimeUnit.SECONDS)) {
-                Log.e(HostEncodeConsts.TAG, "CarPlayGlCompositor attachEncoder timed out")
+                Log.e(HostEncodeConsts.TAG, "HostGlCompositor attachEncoder timed out")
                 return false
             }
         }
@@ -473,7 +473,7 @@ class CarPlayGlCompositor(
         hidCursorDrawable = null
         lastHidOpenRecentsSeq = Float.NaN
         lastHidFlipSeq = Float.NaN
-        Log.i(HostEncodeConsts.TAG, "CarPlayGlCompositor stopped")
+        Log.i(HostEncodeConsts.TAG, "HostGlCompositor stopped")
     }
 
     /** min(negotiated, pressure, contentCap) — GL tick + PTS step use this. */
@@ -541,7 +541,7 @@ class CarPlayGlCompositor(
             paneBufferH[pane] = height
             Log.i(
                 HostEncodeConsts.TAG,
-                "CarPlayGlCompositor pane[$pane] buffer → ${width}x$height",
+                "HostGlCompositor pane[$pane] buffer → ${width}x$height",
             )
         } catch (e: Throwable) {
             Log.w(HostEncodeConsts.TAG, "pane[$pane] setDefaultBufferSize failed", e)
@@ -550,7 +550,7 @@ class CarPlayGlCompositor(
 
     /** Same math as [io.github.nitsuya.aa.display.ui.aa.split.SplitVdLifecycle.computePaneSizes]. */
     private fun splitStripSizes(ratio: Float): Pair<Int, Int> {
-        val (left, _, right) = CarPlayChromePainter.splitStrip(layoutW(), ratio, densityDpi)
+        val (left, _, right) = HostChromePainter.splitStrip(layoutW(), ratio, densityDpi)
         return left to right
     }
 
@@ -691,13 +691,13 @@ class CarPlayGlCompositor(
         val lw = layoutW()
         val lh = layoutH()
 
-        val fs = CarPlayInputBridge.fullscreenPane
+        val fs = HostInputBridge.fullscreenPane
         val seamX: Int
         val chromeFullscreen: Boolean
-        if (SplitPane.isFullscreenPane(fs) && CarPlayInputBridge.peelPreviewActive) {
+        if (SplitPane.isFullscreenPane(fs) && HostInputBridge.peelPreviewActive) {
             // AA peel drawer: both VDs stay full-size; scissor reveals L/R strips.
             // Do not scale into strips (that is split-mode preview).
-            val ratio = CarPlayInputBridge.primaryRatio.coerceIn(0f, 1f)
+            val ratio = HostInputBridge.primaryRatio.coerceIn(0f, 1f)
             val gap = SplitPane.dividerPx(densityDpi)
             val usable = (lw - gap).coerceAtLeast(2)
             val leftW = (usable * ratio).toInt().coerceIn(0, usable)
@@ -718,7 +718,7 @@ class CarPlayGlCompositor(
             seamX = -1
             chromeFullscreen = true
         } else {
-            val raw = CarPlayInputBridge.primaryRatio.coerceIn(0f, 1f)
+            val raw = HostInputBridge.primaryRatio.coerceIn(0f, 1f)
             val gap = SplitPane.dividerPx(densityDpi)
             val usable = (lw - gap).coerceAtLeast(2)
             // HID divider drag past 20/80: morph both full panes (peel-style) so the
@@ -746,7 +746,7 @@ class CarPlayGlCompositor(
 
         // Shared media clock (not frameIndex): audio RTP uses the same epoch so DiPlay
         // can keep lip-sync when audio SETUP starts after the encoder is already running.
-        CarPlayMediaClock.ensureRunning()
+        MediaClock.ensureRunning()
         val ptsNs = nextPresentationTimeNs()
         frameIndex++
         window.setPresentationTime(ptsNs)
@@ -812,7 +812,7 @@ class CarPlayGlCompositor(
                     applyEffectiveFpsLocked()
                     Log.i(
                         HostEncodeConsts.TAG,
-                        "CarPlayGlCompositor content ${"%.1f".format(contentFps)}fps → tick 30 " +
+                        "HostGlCompositor content ${"%.1f".format(contentFps)}fps → tick 30 " +
                             "(negotiated=$fps pressure=${pressureFps.takeIf { it > 0 } ?: "-"})",
                     )
                 }
@@ -825,7 +825,7 @@ class CarPlayGlCompositor(
                     applyEffectiveFpsLocked()
                     Log.i(
                         HostEncodeConsts.TAG,
-                        "CarPlayGlCompositor content ${"%.1f".format(contentFps)}fps → tick $fps",
+                        "HostGlCompositor content ${"%.1f".format(contentFps)}fps → tick $fps",
                     )
                 }
             }
@@ -838,7 +838,7 @@ class CarPlayGlCompositor(
 
     /** Strictly monotonic PTS for MediaCodec Surface input (avoids GraphicBufferSource drops). */
     private fun nextPresentationTimeNs(): Long {
-        val clock = CarPlayMediaClock.videoTimestampNs()
+        val clock = MediaClock.videoTimestampNs()
         val minStepNs = (1_000_000_000L / effectiveFps()).coerceAtLeast(1L)
         val next = when {
             lastPtsNs <= 0L -> clock.coerceAtLeast(minStepNs)
@@ -861,8 +861,8 @@ class CarPlayGlCompositor(
         val lh = layoutH()
         val gap = SplitPane.dividerPx(densityDpi)
         val usable = (lw - gap).coerceAtLeast(2)
-        val fs = CarPlayInputBridge.fullscreenPane
-        val raw = CarPlayInputBridge.primaryRatio.coerceIn(0f, 1f)
+        val fs = HostInputBridge.fullscreenPane
+        val raw = HostInputBridge.primaryRatio.coerceIn(0f, 1f)
         val leftW = when {
             hid.peelPreview ->
                 (usable * hid.peelRatio.coerceIn(0f, 1f)).toInt().coerceIn(0, usable)
@@ -880,11 +880,11 @@ class CarPlayGlCompositor(
             lw = lw,
             lh = lh,
             dpi = densityDpi,
-            showPicker = CarPlayAppPickerOverlay.isVisible(),
-            showRecents = CarPlayRecentsOverlay.isVisible(),
-            imePane = CarPlayImeChip.pane,
-            imeLabel = CarPlayImeChip.label,
-            ratioQ = (CarPlayInputBridge.primaryRatio * 1000f).toInt(),
+            showPicker = HostAppPickerOverlay.isVisible(),
+            showRecents = HostRecentsOverlay.isVisible(),
+            imePane = HostImeChip.pane,
+            imeLabel = HostImeChip.label,
+            ratioQ = (HostInputBridge.primaryRatio * 1000f).toInt(),
             peelQ = if (hid.peelPreview) (hid.peelRatio * 1000f).toInt() else -1,
         )
     }
@@ -1009,23 +1009,23 @@ class CarPlayGlCompositor(
             canvas.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
             canvas.withTranslation(ox.toFloat(), oy.toFloat()) {
               if (chromeFs) {
-                  CarPlayChromePainter.drawPeelTab(canvas, lw, lh)
+                  HostChromePainter.drawPeelTab(canvas, lw, lh)
               } else if (chromeSeam >= 0) {
-                  CarPlayChromePainter.drawSplitDivider(canvas, lw, lh, chromeSeam)
+                  HostChromePainter.drawSplitDivider(canvas, lw, lh, chromeSeam)
               }
               if (!showRecents && !showPicker && SplitPane.isValid(imePane)) {
-                  if (CarPlayChromePainter.layoutHideImeChip(
+                  if (HostChromePainter.layoutHideImeChip(
                           imeChipLayout,
                           lw,
                           lh,
                           densityDpi,
                           imePane,
                           chromeFs,
-                          CarPlayInputBridge.primaryRatio,
+                          HostInputBridge.primaryRatio,
                           imeLabel,
                       )
                   ) {
-                      CarPlayChromePainter.drawHideImeChip(
+                      HostChromePainter.drawHideImeChip(
                           canvas,
                           imeChipLayout,
                           densityDpi,
@@ -1034,10 +1034,10 @@ class CarPlayGlCompositor(
                   }
               }
               if (showRecents) {
-                  CarPlayRecentsOverlay.draw(canvas, lw, lh)
+                  HostRecentsOverlay.draw(canvas, lw, lh)
               }
               if (showPicker) {
-                  CarPlayAppPickerOverlay.draw(canvas, lw, lh)
+                  HostAppPickerOverlay.draw(canvas, lw, lh)
               }
               // HID cursor is NOT painted here — it is a separate small texture quad
               // ([drawHidCursorLayer]) so tip movement does not dirty the full atlas.
@@ -1083,7 +1083,7 @@ class CarPlayGlCompositor(
      */
     private fun drawHidCursorLayer(cursorX: Float, cursorY: Float, ox: Int, oy: Int) {
         val d = densityDpi.coerceAtLeast(160) / 160f
-        val sizePx = (CarPlayChromePainter.CURSOR_SIZE_DP * d).toInt().coerceAtLeast(1)
+        val sizePx = (HostChromePainter.CURSOR_SIZE_DP * d).toInt().coerceAtLeast(1)
         val qX = cursorX.toInt()
         val qY = cursorY.toInt()
         val moved = qX != lastCursorX || qY != lastCursorY
@@ -1091,10 +1091,10 @@ class CarPlayGlCompositor(
         if (moved || !cursorGpuSynced) {
             if (cursorTexId == 0) return
             bmp.eraseColor(android.graphics.Color.TRANSPARENT)
-            CarPlayChromePainter.drawHidCursor(
+            HostChromePainter.drawHidCursor(
                 Canvas(bmp),
-                CarPlayChromePainter.HOTSPOT_X_DP * d,
-                CarPlayChromePainter.HOTSPOT_Y_DP * d,
+                HostChromePainter.HOTSPOT_X_DP * d,
+                HostChromePainter.HOTSPOT_Y_DP * d,
                 densityDpi,
                 hidCursorDrawable,
             )
@@ -1108,8 +1108,8 @@ class CarPlayGlCompositor(
 
         val tipX = ox + qX
         val tipY = oy + qY
-        val left = tipX - CarPlayChromePainter.HOTSPOT_X_DP * d
-        val top = tipY - CarPlayChromePainter.HOTSPOT_Y_DP * d
+        val left = tipX - HostChromePainter.HOTSPOT_X_DP * d
+        val top = tipY - HostChromePainter.HOTSPOT_Y_DP * d
         val w = sizePx
         val h = sizePx
         // NDC in the full encode frame (mirrors [drawPane]; Y: buffer-top → NDC +1).
@@ -1208,8 +1208,8 @@ class CarPlayGlCompositor(
     private fun dueForHidPull(): Boolean {
         val s = lastHidState
         val active = s.cursorVisible || s.peelPreview ||
-            CarPlayRecentsOverlay.isVisible() || CarPlayAppPickerOverlay.isVisible() ||
-            CarPlayInputBridge.isChromeGestureActive()
+            HostRecentsOverlay.isVisible() || HostAppPickerOverlay.isVisible() ||
+            HostInputBridge.isChromeGestureActive()
         if (active) {
             quietTicks = 0
             return true
@@ -1225,7 +1225,7 @@ class CarPlayGlCompositor(
     /**
      * One Binder pull per *due* encode frame ([dueForHidPull] decimates quiet ticks) —
      * replaces AaDisplayActivity's 16 ms poll of [CoreApi.getHidCursorOverlay]. Applies
-     * live split/fullscreen into [CarPlayInputBridge] so phone HID chrome stays in sync
+     * live split/fullscreen into [HostInputBridge] so phone HID chrome stays in sync
      * with VD sizes.
      *
      * Prefers the combined [CoreApi.hidShellSnapshot] (snapshot + drained shell touches
@@ -1245,39 +1245,39 @@ class CarPlayGlCompositor(
             shellTouches = runCatching { CoreApi.drainHidShellTouches() }.getOrNull() ?: FloatArray(0)
         }
         dispatchHidShellTouches(shellTouches)
-        val fingerChrome = CarPlayInputBridge.isChromeGestureActive()
+        val fingerChrome = HostInputBridge.isChromeGestureActive()
         if (!fingerChrome && snap.size >= 11) {
             // Allow 0..1 so HID divider edge-drag preview can pass MIN/MAX.
             val ratio = snap[9].coerceIn(0f, 1f)
             val fs = snap[10].toInt()
-            if (CarPlayInputBridge.primaryRatio != ratio) {
-                CarPlayInputBridge.primaryRatio = ratio
+            if (HostInputBridge.primaryRatio != ratio) {
+                HostInputBridge.primaryRatio = ratio
             }
-            if (CarPlayInputBridge.fullscreenPane != fs) {
-                CarPlayInputBridge.fullscreenPane = fs
+            if (HostInputBridge.fullscreenPane != fs) {
+                HostInputBridge.fullscreenPane = fs
             }
         }
         if (snap.size >= 9 && snap[8] != lastHidOpenRecentsSeq) {
             lastHidOpenRecentsSeq = snap[8]
             // Seq starts at 0; only open on a real bump from system_server.
             if (snap[8] > 0f) {
-                mainHandler.post { CarPlayRecentsOverlay.open() }
+                mainHandler.post { HostRecentsOverlay.open() }
             }
         }
         if (snap.size >= 8 && snap[6] != lastHidFlipSeq) {
             lastHidFlipSeq = snap[6]
             val pane = snap[7].toInt()
             if (snap[6] > 0f && SplitPane.isFullscreenPane(pane)) {
-                CarPlayInputBridge.fullscreenPane = pane
+                HostInputBridge.fullscreenPane = pane
             }
         }
         val peel = snap.size >= 6 && snap[4] > 0.5f
         if (peel) {
-            CarPlayInputBridge.peelPreviewActive = true
-            CarPlayInputBridge.primaryRatio = snap[5].coerceIn(0f, 1f)
-        } else if (CarPlayInputBridge.peelPreviewActive && !fingerChrome) {
+            HostInputBridge.peelPreviewActive = true
+            HostInputBridge.primaryRatio = snap[5].coerceIn(0f, 1f)
+        } else if (HostInputBridge.peelPreviewActive && !fingerChrome) {
             // Clear HID-driven preview when system_server drops the bit; leave finger chrome alone.
-            CarPlayInputBridge.peelPreviewActive = false
+            HostInputBridge.peelPreviewActive = false
         }
         return HidShellPull(
             cursorVisible = snap.isNotEmpty() && snap[0] > 0.5f,
@@ -1302,7 +1302,7 @@ class CarPlayGlCompositor(
                 val x = copy[i + 1].coerceIn(0f, 1f)
                 val y = copy[i + 2].coerceIn(0f, 1f)
                 i += 3
-                runCatching { CarPlayInputBridge.injectNormalized(x, y, action) }
+                runCatching { HostInputBridge.injectNormalized(x, y, action) }
             }
         }
     }
@@ -1330,7 +1330,7 @@ class CarPlayGlCompositor(
             }
             Log.i(
                 HostEncodeConsts.TAG,
-                "CarPlayGlCompositor rate ~${"%.1f".format(actual)}fps " +
+                "HostGlCompositor rate ~${"%.1f".format(actual)}fps " +
                     "target=$eff negotiated=$fps$extras",
             )
         }
@@ -1349,9 +1349,9 @@ class CarPlayGlCompositor(
 
         /** Live Host or AAP compositor — divider settle syncs pane buffers through this. */
         @Volatile
-        private var activeInstance: CarPlayGlCompositor? = null
+        private var activeInstance: HostGlCompositor? = null
 
-        fun activeOrNull(): CarPlayGlCompositor? = activeInstance
+        fun activeOrNull(): HostGlCompositor? = activeInstance
 
         // Full-screen triangle strip in NDC: x,y
         private val FULL_RECT = floatArrayOf(

@@ -10,7 +10,7 @@ interface AABroadcastConst {
         /**
          * system_server → app: IME visibility on a pane VD.
          * [EXTRA_PANE] is -1 when hidden; PRIMARY/SECONDARY when showing.
-         * Received by [io.github.nitsuya.aa.display.media.host.CarPlayImeChip].
+         * Received by [io.github.nitsuya.aa.display.media.host.HostImeChip].
          */
         const val ACTION_IME_VISIBILITY = "aa.display.action.IME_VISIBILITY"
         const val EXTRA_PANE = "aa.display.extra.PANE"

@@ -14,10 +14,10 @@ import io.github.nitsuya.aa.display.ui.aa.split.SplitPane
  * AA-parity split chrome drawn into the CarPlay encode canvas:
  * vertical seam + three grip dots, or fullscreen left-edge peel tab + dots.
  *
- * Kept separate from [CarPlayGlCompositor] so Canvas geometry stays in top-down
+ * Kept separate from [HostGlCompositor] so Canvas geometry stays in top-down
  * pixel space (same as Recents / picker overlays).
  */
-internal object CarPlayChromePainter {
+internal object HostChromePainter {
     private val seamPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x66FFFFFF.toInt()
         strokeCap = Paint.Cap.ROUND
@@ -59,7 +59,7 @@ internal object CarPlayChromePainter {
 
     /**
      * Left pane, divider gap, right pane. Same math as
-     * [CarPlayGlCompositor] split layout so the hit seam sits on the painted line.
+     * [HostGlCompositor] split layout so the hit seam sits on the painted line.
      */
     fun splitStrip(encodeWidth: Int, ratio: Float, densityDpi: Int): Triple<Int, Int, Int> {
         val gap = SplitPane.dividerPx(densityDpi)

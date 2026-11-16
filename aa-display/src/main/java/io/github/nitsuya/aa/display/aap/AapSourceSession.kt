@@ -33,10 +33,10 @@ import io.github.nitsuya.aa.display.aap.wireless.WirelessAutoStarter
 import io.github.nitsuya.aa.display.aap.wireless.WirelessConnector
 import io.github.nitsuya.aa.display.aap.wireless.WirelessException
 import io.github.nitsuya.aa.display.aap.wireless.WirelessPermissionException
-import io.github.nitsuya.aa.display.media.host.CarPlayAppPickerOverlay
+import io.github.nitsuya.aa.display.media.host.HostAppPickerOverlay
 import io.github.nitsuya.aa.display.carplay.CarPlayConsts
-import io.github.nitsuya.aa.display.media.host.CarPlayInputBridge
-import io.github.nitsuya.aa.display.media.host.CarPlayRecentsOverlay
+import io.github.nitsuya.aa.display.media.host.HostInputBridge
+import io.github.nitsuya.aa.display.media.host.HostRecentsOverlay
 import io.github.nitsuya.aa.display.media.host.TouchGestureClock
 import io.github.nitsuya.aa.display.media.host.buildMultiPointerEvent
 import io.github.nitsuya.aa.display.egress.ProjectionSessionGate
@@ -1604,11 +1604,11 @@ class AapSourceSession(
             }
             // Do not pull CoreApi split ratio while divider/peel owns the pointer —
             // that snapped primaryRatio back every MOVE and killed drag.
-            if (!CarPlayInputBridge.isChromeGestureActive()) {
+            if (!HostInputBridge.isChromeGestureActive()) {
                 syncTouchBridgeLayout()
             }
             // injectEvent recycles (and swallows) internally.
-            CarPlayInputBridge.injectEvent(event)
+            HostInputBridge.injectEvent(event)
         }
 
         private fun handleRelative(rel: aap_protobuf.service.inputsource.message.RelativeEventOuterClass.RelativeEvent) {
@@ -1842,8 +1842,8 @@ class AapSourceSession(
                 nowPlaying.stop()
                 inputKeys.reset()
                 inputHandler.removeCallbacksAndMessages(null)
-                CarPlayRecentsOverlay.close()
-                CarPlayAppPickerOverlay.close()
+                HostRecentsOverlay.close()
+                HostAppPickerOverlay.close()
                 stopVideoBitrateCtrl()
                 display?.stop()
                 display = null
@@ -1882,8 +1882,8 @@ class AapSourceSession(
         audioEgress.stop()
         nowPlaying.stop()
         inputKeys.reset()
-        CarPlayRecentsOverlay.close()
-        CarPlayAppPickerOverlay.close()
+        HostRecentsOverlay.close()
+        HostAppPickerOverlay.close()
         stopVideoBitrateCtrl()
         runCatching { aap?.stop() }
         aap = null
@@ -2017,19 +2017,19 @@ class AapSourceSession(
         // cropped margin bands the HU covers with its own chrome.
         val contentW = (videoW - widthMargin).coerceAtLeast(1)
         val contentH = (videoH - heightMargin).coerceAtLeast(1)
-        CarPlayInputBridge.shellWidthPx = contentW
-        CarPlayInputBridge.shellHeightPx = contentH
-        CarPlayInputBridge.densityDpi = when {
+        HostInputBridge.shellWidthPx = contentW
+        HostInputBridge.shellHeightPx = contentH
+        HostInputBridge.densityDpi = when {
             sessionDpi > 0 -> sessionDpi
             else -> runCatching { CoreApi.vdDensityDpi }.getOrNull()?.takeIf { it > 0 }
                 ?: CarPlayConsts.ENCODE_UI_DENSITY_DPI
         }
         runCatching {
-            CarPlayInputBridge.primaryRatio = CoreApi.getSplitRatio()
+            HostInputBridge.primaryRatio = CoreApi.getSplitRatio()
                 .coerceIn(SplitPane.MIN_RATIO, SplitPane.MAX_RATIO)
         }
         runCatching {
-            CarPlayInputBridge.fullscreenPane = CoreApi.getSplitFullscreenPane()
+            HostInputBridge.fullscreenPane = CoreApi.getSplitFullscreenPane()
         }
     }
 

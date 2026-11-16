@@ -23,7 +23,7 @@ import kotlin.math.abs
  *   top-right / right-pane top-left (app chrome near the seam) were swallowed
  *   with a no-op restore of [primaryRatio].
  */
-object CarPlayInputBridge {
+object HostInputBridge {
     @Volatile
     var shellWidthPx: Int = HostEncodeConsts.ENCODE_WIDTH
 
@@ -40,7 +40,7 @@ object CarPlayInputBridge {
 
     /**
      * Visible fullscreen pane while Host is in peel mode; [SplitPane.FULLSCREEN_NONE] = split.
-     * Mirrored for [CarPlayGlCompositor] and gesture routing.
+     * Mirrored for [HostGlCompositor] and gesture routing.
      */
     @Volatile
     var fullscreenPane: Int = SplitPane.FULLSCREEN_NONE
@@ -153,12 +153,12 @@ object CarPlayInputBridge {
             val action = chromeAction(event)
 
             // Canvas picker (Host has no Window — View snapshot touch is broken).
-            if (CarPlayAppPickerOverlay.isVisible()) {
-                CarPlayAppPickerOverlay.onTouch(x, y, action)
+            if (HostAppPickerOverlay.isVisible()) {
+                HostAppPickerOverlay.onTouch(x, y, action)
                 return
             }
-            if (CarPlayRecentsOverlay.isVisible()) {
-                CarPlayRecentsOverlay.onTouch(x, y, action)
+            if (HostRecentsOverlay.isVisible()) {
+                HostRecentsOverlay.onTouch(x, y, action)
                 return
             }
 
@@ -205,7 +205,7 @@ object CarPlayInputBridge {
                 if (!imeChipArmed) return false
                 imeChipArmed = false
                 if (action == MotionEvent.ACTION_UP) {
-                    CarPlayImeChip.dismissLocal()
+                    HostImeChip.dismissLocal()
                     try {
                         CoreApi.hideIme()
                     } catch (e: Throwable) {
@@ -230,7 +230,7 @@ object CarPlayInputBridge {
         val dpi = densityDpi.coerceAtLeast(160)
         val scale = dpi / 160f
         val ratio = primaryRatio.coerceIn(SplitPane.MIN_RATIO, SplitPane.MAX_RATIO)
-        val (left, gap, _) = CarPlayChromePainter.splitStrip(w, ratio, dpi)
+        val (left, gap, _) = HostChromePainter.splitStrip(w, ratio, dpi)
         val seamX = left + gap / 2f
         val half = (SplitPane.DIVIDER_DP / 2f + SplitPane.DIVIDER_TOUCH_EXPAND_DP) * scale
         val inset = SplitPane.DIVIDER_TOUCH_END_INSET_DP * scale
@@ -279,7 +279,7 @@ object CarPlayInputBridge {
         val w = shellWidth()
         val dpi = densityDpi.coerceAtLeast(160)
         val ratio = primaryRatio.coerceIn(SplitPane.MIN_RATIO, SplitPane.MAX_RATIO)
-        val (left, gap, _) = CarPlayChromePainter.splitStrip(w, ratio, dpi)
+        val (left, gap, _) = HostChromePainter.splitStrip(w, ratio, dpi)
         val seamX = left + gap / 2f
         return xNorm * w - seamX
     }
@@ -287,17 +287,17 @@ object CarPlayInputBridge {
     private val imeChipBounds = android.graphics.RectF()
 
     private fun imeChipRect(): android.graphics.RectF? {
-        if (CarPlayRecentsOverlay.isVisible() || CarPlayAppPickerOverlay.isVisible()) return null
-        if (!SplitPane.isValid(CarPlayImeChip.pane)) return null
-        val ok = CarPlayChromePainter.layoutHideImeChip(
+        if (HostRecentsOverlay.isVisible() || HostAppPickerOverlay.isVisible()) return null
+        if (!SplitPane.isValid(HostImeChip.pane)) return null
+        val ok = HostChromePainter.layoutHideImeChip(
             imeChipBounds,
             shellWidth(),
             shellHeight(),
             densityDpi.coerceAtLeast(160),
-            CarPlayImeChip.pane,
+            HostImeChip.pane,
             SplitPane.isFullscreenPane(fullscreenPane),
             primaryRatio,
-            CarPlayImeChip.label,
+            HostImeChip.label,
         )
         return if (ok) imeChipBounds else null
     }
@@ -569,7 +569,7 @@ object CarPlayInputBridge {
             )
         ) {
             primaryRatio = ratioAtDown
-            CarPlayRecentsOverlay.open()
+            HostRecentsOverlay.open()
             return
         }
         // Tap-to-swap only from the three-dot grip — seam ends must not swap.
@@ -614,7 +614,7 @@ object CarPlayInputBridge {
             }
             longPress -> {
                 primaryRatio = ratioAtDown
-                CarPlayRecentsOverlay.open()
+                HostRecentsOverlay.open()
             }
             SplitPane.shouldDividerSwapOnUp(
                 wasDragging, longPress, heldMs, dist, DRAG_SLOP, ratioDelta,
@@ -671,7 +671,7 @@ object CarPlayInputBridge {
 
     private fun syncGlPaneBuffers(ratio: Float) {
         // activeOrNull covers CarPlay HostRuntime and AAP bridge (both register on start).
-        val gl = CarPlayGlCompositor.activeOrNull() ?: return
+        val gl = HostGlCompositor.activeOrNull() ?: return
         val w = shellWidthPx.coerceAtLeast(2)
         val h = shellHeightPx.coerceAtLeast(1)
         // Same dpi as HostRuntime / GlCompositor / VD (manual override or encode default).
@@ -788,7 +788,7 @@ object CarPlayInputBridge {
                             // Finish the pane DOWN before opening the picker, otherwise
                             // the empty VD stays pressed under the overlay.
                             injectPaneEnd(event, paneDownPane, w, h, MotionEvent.ACTION_CANCEL)
-                            CarPlayAppPickerOverlay.show(paneDownPane)
+                            HostAppPickerOverlay.show(paneDownPane)
                             return
                         }
                     }

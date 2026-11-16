@@ -6,7 +6,7 @@
 路径均相对仓库根。Kotlin 源码默认在 `aa-display/src/main/java/io/github/nitsuya/aa/display/`。
 
 > **架构前提（现行）**：Car SDK 壳（`AaMainFragment` / `SplitDividerView` / 原 Recent 面板）已删。  
-> UI 是 Host GL 覆盖层：`CarPlayAppPickerOverlay`（空窗选 App）与 `CarPlayRecentsOverlay`（三列最近任务），**直接经 `CoreApi` Binder** 触发；无壳广播、无滑动手势。
+> UI 是 Host GL 覆盖层：`HostAppPickerOverlay`（空窗选 App）与 `HostRecentsOverlay`（三列最近任务），**直接经 `CoreApi` Binder** 触发；无壳广播、无滑动手势。
 
 ---
 
@@ -15,7 +15,7 @@
 所有 VD 上的真实任务操作都在 **system_server** 的 `SplitDisplayController` 中执行：
 
 ```
-CarPlayAppPickerOverlay / CarPlayRecentsOverlay / CarPlayInputBridge
+HostAppPickerOverlay / HostRecentsOverlay / HostInputBridge
     → CoreApi → CoreManager (PMS bridge "AADD")
     → CoreManagerService (system_server)
     → SplitDisplayController.mHandler → ATMS / ActivityManager
@@ -35,8 +35,8 @@ CarPlayAppPickerOverlay / CarPlayRecentsOverlay / CarPlayInputBridge
 
 | 场景 | 入口 | 线程策略 |
 |------|------|----------|
-| 空窗点选（picker） | `CarPlayAppPickerOverlay` → `CoreApi.startActivityOnPaneForUser` | `launchExecutor` 后台线程发 IPC（同步返回 bool） |
-| Recents 点行 | `CarPlayRecentsOverlay.launchItem` → `moveTaskToFront` / `startActivityOnPaneForUser` | 主线程关面板后 IPC |
+| 空窗点选（picker） | `HostAppPickerOverlay` → `CoreApi.startActivityOnPaneForUser` | `launchExecutor` 后台线程发 IPC（同步返回 bool） |
+| Recents 点行 | `HostRecentsOverlay.launchItem` → `moveTaskToFront` / `startActivityOnPaneForUser` | 主线程关面板后 IPC |
 | 连接恢复 | `SplitLaunchRestore.restoreLastSplitNow` | system_server 主 handler **同步**逐包 launch |
 | 方控 / HID 换窗 | `moveTaskToFront` | `postUserAction` |
 
@@ -45,7 +45,7 @@ CarPlayAppPickerOverlay / CarPlayRecentsOverlay / CarPlayInputBridge
 ### 1.2 调用链（用户点选）
 
 ```
-CarPlayAppPickerOverlay.onClick
+HostAppPickerOverlay.onClick
   → launchExecutor: CoreApi.startActivityOnPaneForUser(pkg, 0, pane)
   → CoreManagerService → SplitDisplayController.startActivityOnPaneForUser（handler 同步）
   → startActivityOnPaneOnHandler
@@ -73,7 +73,7 @@ CarPlayAppPickerOverlay.onClick
 
 | 触发 | 路径 |
 |------|------|
-| Recents × | `CarPlayRecentsOverlay.closeItem` → 本列乐观删行 → `CoreApi.removeTask(taskId)` |
+| Recents × | `HostRecentsOverlay.closeItem` → 本列乐观删行 → `CoreApi.removeTask(taskId)` |
 | 栈挤底（非用户 close） | `evictPackageFromPane`（只 ATMS remove，不 forceStop） |
 
 分隔条 / peel / 方控手势**不关闭应用**，只调比例 / 对调 / 开 Recents。
@@ -81,7 +81,7 @@ CarPlayAppPickerOverlay.onClick
 ### 2.2 调用链
 
 ```
-CarPlayRecentsOverlay.closeItem
+HostRecentsOverlay.closeItem
   → CoreApi.removeTask (fire-and-forget)
   → removeTaskAsync → postUserAction → removeTaskOnHandler (mHandler 同步)
        ├─ findPackageForTask / isTaskOnAaDisplay
@@ -113,7 +113,7 @@ CarPlayRecentsOverlay.closeItem
 
 ### 3.3 Recents 快照 IPC（HIGH，打开面板时）
 
-`CarPlayRecentsOverlay.refresh` → `CoreApi.getRecentTask()`：
+`HostRecentsOverlay.refresh` → `CoreApi.getRecentTask()`：
 
 - `RecentTaskProvider.buildSnapshot` + `SplitInputRecents.taskInfoFromRoot`：最多 3× `getAllRootTaskInfosOnDisplay`
 - 每 task：`getTaskDescription` + PM icon + 64px downsample → **Bitmap 跨进程 parcel**（手机列取前 8）
@@ -160,9 +160,9 @@ CarPlayRecentsOverlay.closeItem
 | ATMS 置顶 / 搬迁 / reclaim | `ui/aa/split/SplitOwnership.kt` |
 | 栈（每窗 ≤3） | `ui/aa/split/PaneAppStack.kt` |
 | 栈变更监听 | `ui/aa/split/SplitTaskStackListener.kt` |
-| Recents UI（Host GL） | `carplay/CarPlayRecentsOverlay.kt` |
+| Recents UI（Host GL） | `carplay/HostRecentsOverlay.kt` |
 | 快照构建 | `ui/aa/split/RecentTaskProvider.kt`、`SplitInputRecents.kt` |
-| Picker UI（Host GL） | `carplay/CarPlayAppPickerOverlay.kt` |
+| Picker UI（Host GL） | `carplay/HostAppPickerOverlay.kt` |
 | IPC 入口 | `xposed/CoreManagerService.kt` |
 | 单发声仲裁 | `util/AvMediaArbiter.kt`、`ui/aa/split/SplitBuriedPlayback.kt` |
 

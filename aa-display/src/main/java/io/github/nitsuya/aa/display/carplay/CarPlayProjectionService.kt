@@ -1,6 +1,6 @@
 package io.github.nitsuya.aa.display.carplay
 
-import io.github.nitsuya.aa.display.media.host.CarPlayGlCompositor
+import io.github.nitsuya.aa.display.media.host.HostGlCompositor
 import io.github.nitsuya.aa.display.media.host.FrameEgressTee
 import android.app.Notification
 import android.app.NotificationChannel
@@ -31,13 +31,13 @@ import java.util.concurrent.atomic.AtomicReference
 class CarPlayProjectionService : Service() {
     companion object : ProjectionEgress {
         private val sessionRef = AtomicReference<CarPlaySourceSession?>(null)
-        private val glCompositorRef = AtomicReference<CarPlayGlCompositor?>(null)
+        private val glCompositorRef = AtomicReference<HostGlCompositor?>(null)
 
         /**
          * CarPlay-only Host GPU compositor (SurfaceTexture → GLES → encoder).
          * Null detaches; session will fall back to [FrameEgressTee] Canvas pump.
          */
-        fun attachGlCompositor(compositor: CarPlayGlCompositor?) {
+        fun attachGlCompositor(compositor: HostGlCompositor?) {
             glCompositorRef.set(compositor)
             sessionRef.get()?.attachGlCompositor(compositor)
         }

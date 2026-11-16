@@ -1,8 +1,8 @@
 package io.github.nitsuya.aa.display.carplay
 
-import io.github.nitsuya.aa.display.media.host.CarPlayGlCompositor
-import io.github.nitsuya.aa.display.media.host.CarPlayInputBridge
-import io.github.nitsuya.aa.display.media.host.CarPlayVideoEncoder
+import io.github.nitsuya.aa.display.media.host.HostGlCompositor
+import io.github.nitsuya.aa.display.media.host.HostInputBridge
+import io.github.nitsuya.aa.display.media.host.HostVideoEncoder
 import io.github.nitsuya.aa.display.media.host.FrameEgressTee
 import android.content.Context
 import android.net.nsd.NsdServiceInfo
@@ -30,7 +30,7 @@ class CarPlaySourceSession(
 ) {
     private val running = AtomicBoolean(false)
     val tee = FrameEgressTee()
-    private var glCompositor: CarPlayGlCompositor? = null
+    private var glCompositor: HostGlCompositor? = null
     private val keyframesLogged = AtomicLong(0)
 
     /**
@@ -49,7 +49,7 @@ class CarPlaySourceSession(
     private var goodRateWindows = 0
     private var lastDropCount = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val encoder = CarPlayVideoEncoder { bytes, ptsUs, key, config ->
+    private val encoder = HostVideoEncoder { bytes, ptsUs, key, config ->
         val written = rtsp?.sendVideoAccessUnit(bytes, ptsUs, key, config) ?: 0
         if (key || config) {
             val n = keyframesLogged.incrementAndGet()
@@ -165,7 +165,7 @@ class CarPlaySourceSession(
                     iap2?.let { CarPlayNowPlaying.attachEgress(it) }
                 }
             },
-            onTouchEvent = { ev -> CarPlayInputBridge.injectEvent(ev) },
+            onTouchEvent = { ev -> HostInputBridge.injectEvent(ev) },
             onForceKeyFrame = { encoder.requestKeyFrame() },
             linkSyncBytes = { iap2?.acceptedLinkSync() },
             onHuMediaEnded = { reason -> schedulePhoneAudioRelease(reason) },
@@ -488,11 +488,11 @@ class CarPlaySourceSession(
     }
 
     /**
-     * Host GPU path: pane Surfaces feed [CarPlayGlCompositor], which owns the encoder
+     * Host GPU path: pane Surfaces feed [HostGlCompositor], which owns the encoder
      * input Surface. Canvas [FrameEgressTee] is stopped while GL is attached so the two
      * producers never contend.
      */
-    fun attachGlCompositor(compositor: CarPlayGlCompositor?) {
+    fun attachGlCompositor(compositor: HostGlCompositor?) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             attachGlCompositorMain(compositor)
         } else {
@@ -500,7 +500,7 @@ class CarPlaySourceSession(
         }
     }
 
-    private fun attachGlCompositorMain(compositor: CarPlayGlCompositor?) {
+    private fun attachGlCompositorMain(compositor: HostGlCompositor?) {
         glCompositor?.let { prev ->
             if (prev !== compositor) {
                 prev.onRateReport = null
@@ -621,7 +621,7 @@ class CarPlaySourceSession(
     }
 
     /** Pull [CarPlayHostRuntime] compositor into this session (sync boot when needed). */
-    private fun resolveGlCompositor(waitMs: Long): CarPlayGlCompositor? {
+    private fun resolveGlCompositor(waitMs: Long): HostGlCompositor? {
         glCompositor?.let { return it }
         CarPlayHostRuntime.ensureStartedSync(appContext, timeoutMs = waitMs)
         val gl = CarPlayHostRuntime.compositorOrNull() ?: return null
@@ -723,7 +723,7 @@ class CarPlaySourceSession(
      * to 60 after [RECOVER_WINDOWS] good ones. The DiPlay host decodes at its own user fps,
      * so this only throttles our production + bandwidth.
      *
-     * When [CarPlayGlCompositor] content-caps the tick (slow VD apps like Douyin), the
+     * When [HostGlCompositor] content-caps the tick (slow VD apps like Douyin), the
      * report's target is already 30 — do not treat that as link failure or fight it with
      * encoder recycle. Branch on session [supplyFps], not the compositor effective target.
      */

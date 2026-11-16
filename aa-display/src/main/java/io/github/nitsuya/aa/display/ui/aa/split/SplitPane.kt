@@ -72,7 +72,7 @@ object SplitPane {
      * touches over adjacent panes (sibling TextureViews would otherwise win).
      * Car HU touch is coarser than phone AA — 40dp keeps the seam grabable on
      * Audi-class digitizers without eating half a pane.
-     * Host finger path ([CarPlayInputBridge]): grip → chrome immediately; expand
+     * Host finger path ([HostInputBridge]): grip → chrome immediately; expand
      * band outside grip stays with the pane until drag / long-press steals.
      * Tap-to-swap is grip-only ([isAlongDividerGrip]).
      */

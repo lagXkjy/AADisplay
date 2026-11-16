@@ -25,7 +25,7 @@ import javax.crypto.spec.SecretKeySpec
  *
  * Writes stay synchronous + per-frame flush: an earlier async sender with coalesced flush
  * flooded DiPlay (~2MB/s) and reset the control channel ("连不上"). Periodic hitch from
- * IDR bursts is mitigated in [CarPlayVideoEncoder] (intra-refresh when available, else
+ * IDR bursts is mitigated in [HostVideoEncoder] (intra-refresh when available, else
  * ~10s GOP) — not by reordering the wire path.
  */
 class ScreenStreamEgress private constructor(

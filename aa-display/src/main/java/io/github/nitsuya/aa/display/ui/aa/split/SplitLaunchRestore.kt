@@ -554,7 +554,7 @@ internal class SplitLaunchRestore(private val c: SplitDisplayController) {
     }
 
     /**
-     * Car SDK shell picker broadcast deleted. Host GL opens [CarPlayAppPickerOverlay]
+     * Car SDK shell picker broadcast deleted. Host GL opens [HostAppPickerOverlay]
      * from input / Recents; restore-fail only logs.
      */
     fun openPickerForPane(pane: Int) {

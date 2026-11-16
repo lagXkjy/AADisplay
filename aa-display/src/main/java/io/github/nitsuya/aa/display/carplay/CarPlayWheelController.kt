@@ -1,7 +1,7 @@
 package io.github.nitsuya.aa.display.carplay
 
-import io.github.nitsuya.aa.display.media.host.CarPlayInputBridge
-import io.github.nitsuya.aa.display.media.host.CarPlayRecentsOverlay
+import io.github.nitsuya.aa.display.media.host.HostInputBridge
+import io.github.nitsuya.aa.display.media.host.HostRecentsOverlay
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -209,8 +209,8 @@ object CarPlayWheelController {
     private fun fireLongAction(raw: Int, key: Int, heldMs: Long) {
         if (isNextSide(key)) {
             runCatching { CoreApi.swapSplitPanes() }
-            CarPlayInputBridge.primaryRatio =
-                SplitPane.clampRatio(1f - CarPlayInputBridge.primaryRatio)
+            HostInputBridge.primaryRatio =
+                SplitPane.clampRatio(1f - HostInputBridge.primaryRatio)
             Log.i(
                 TAG,
                 "wheel media next long → swap panes " +
@@ -221,7 +221,7 @@ object CarPlayWheelController {
             if (cb != null) {
                 runCatching { cb() }
             } else {
-                CarPlayRecentsOverlay.toggle()
+                HostRecentsOverlay.toggle()
             }
             Log.i(
                 TAG,
@@ -244,9 +244,9 @@ object CarPlayWheelController {
         val pane = runCatching { CoreApi.getFocusedPane() }
             .getOrNull()
             .takeIf { it == SplitPane.PRIMARY || it == SplitPane.SECONDARY } ?: SplitPane.PRIMARY
-        val w = CarPlayInputBridge.shellWidthPx.coerceAtLeast(1)
-        val h = CarPlayInputBridge.shellHeightPx.coerceAtLeast(1)
-        val ratio = CarPlayInputBridge.primaryRatio.coerceIn(SplitPane.MIN_RATIO, SplitPane.MAX_RATIO)
+        val w = HostInputBridge.shellWidthPx.coerceAtLeast(1)
+        val h = HostInputBridge.shellHeightPx.coerceAtLeast(1)
+        val ratio = HostInputBridge.primaryRatio.coerceIn(SplitPane.MIN_RATIO, SplitPane.MAX_RATIO)
         // Pane center in shell coordinates: primary starts at 0, secondary at [ratio].
         val centerShare = if (pane == SplitPane.PRIMARY) ratio / 2f else (1f + ratio) / 2f
         val x = (centerShare * w).toInt().coerceIn(0, w - 1)

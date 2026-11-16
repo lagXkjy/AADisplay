@@ -158,7 +158,7 @@ RENDER 升级链路不可达；同时 11ac603 的溢出恢复（force rearm）�
 
 | # | 位置 | 内容 | 落地 |
 |---|------|------|------|
-| J1 | `carplay/CarPlayGlCompositor` | `isStaticHold()` 单行死 getter（`staticHoldActive` 活，保留） | ✅ -1 行 |
+| J1 | `carplay/HostGlCompositor` | `isStaticHold()` 单行死 getter（`staticHoldActive` 活，保留） | ✅ -1 行 |
 | J2 | `carplay/CarPlayWifiHandoff` | `switchToListenHold(ssid)` private 零调用（KDoc 引用改写；`:305` 历史注释保留） | ✅ -19 行 |
 | J3 | `xposed/carplay/CarPlayAudioPolicy` | RENDER true-route 整簇：`openRenderArm` + `mediaCaptureUsagesForRender` + `AudioPolicyRenderArm`（H8 待决项，决策：删） | ✅ -171 行；连带 `CarPlayAudioFormats` 两处 KDoc 改写（悬空引用 + 过期 "RENDER" 措辞） |
 | J4 | `aap/wireless/WirelessAutoStarter` | 公开 companion `headUnitIn` 零调用（KDoc 面向未来 receiver 的 API 预留，无消费者） | ✅ 仅删 `headUnitIn`（-21 行）+ `ParcelUuid` import。**注意**：`deviceOf` 在 receiver `onReceive` 为活调用，保留（首轮误删已回滚） |
@@ -175,7 +175,7 @@ RENDER 升级链路不可达；同时 11ac603 的溢出恢复（force rearm）�
 ### J-C. 复核为活/有意、未动
 
 - 成员扫描 29 个"零引用"候选其余 25 个：`ITaskStackListener`/`DeathRecipient`/`handleLoadPackage`/NSD 回调/`VideoListener` 等无 `override` 的接口实现（系统回调，活）；`HeadUnitNetwork.joinLegacy` 为 §C 防御性 compat，维持
-- 资源（string/id/drawable/color/style/bool/integer/dimen）**零未引用**；AIDL 全活；`CarPlayGlCompositor` 热路径零逐帧分配
+- 资源（string/id/drawable/color/style/bool/integer/dimen）**零未引用**；AIDL 全活；`HostGlCompositor` 热路径零逐帧分配
 - TrustAll×3 / ECB 在 vendor jar 或 AAP 证书协议；PrivateApi×2 为 Xposed 反射设计内
 - 未提交 diff（I 轮）审查通过：**AAP 静默 3s 关流为行为变化**，真机回归要点：AAP 导航语音 3s 静默后车机恢复自身音频、语音恢复可重新拉起
 

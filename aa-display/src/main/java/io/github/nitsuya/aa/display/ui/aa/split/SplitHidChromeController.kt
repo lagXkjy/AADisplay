@@ -102,7 +102,7 @@ internal class SplitHidChromeController(private val c: SplitDisplayController) {
                     val ratio = (event.x / c.mWidth.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
                     CoreManagerService.publishLockedPeelPreview(true, ratio)
                 } else {
-                    // Preview only — same as CarPlayInputBridge.previewRatio / EXECUTION §15.10.
+                    // Preview only — same as HostInputBridge.previewRatio / EXECUTION §15.10.
                     // Live setSplitRatio during HID drag storms VD resize + USB AAP.
                     // Unclamped 0..1 so Host seam can pass the 20/80 stop into the
                     // fullscreen-enter band (finger raw-X settle).
@@ -146,7 +146,7 @@ internal class SplitHidChromeController(private val c: SplitDisplayController) {
                         }
                     }
                     wasDragging -> {
-                        // Same settle as CarPlayInputBridge.settleRatioOrFullscreen:
+                        // Same settle as HostInputBridge.settleRatioOrFullscreen:
                         // edge drag → fullscreen; otherwise one VD resize on UP.
                         val raw = event.x / c.mWidth.coerceAtLeast(1).toFloat()
                         val fsPane = SplitPane.fullscreenPaneForRawRatio(raw)

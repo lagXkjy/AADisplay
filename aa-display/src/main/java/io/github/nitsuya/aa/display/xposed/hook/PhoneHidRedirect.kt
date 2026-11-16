@@ -804,7 +804,7 @@ object PhoneHidRedirect {
 
     /**
      * Hide the OS mouse sprite — visual cursor is painted by Host GL
-     * ([CarPlayGlCompositor] / [CarPlayChromePainter.drawHidCursor]) from
+     * ([HostGlCompositor] / [HostChromePainter.drawHidCursor]) from
      * [CoreManagerService.hidCursorOverlaySnapshot].
      */
     private fun suppressOsPointerSprite(force: Boolean = false) {

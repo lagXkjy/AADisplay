@@ -4,14 +4,14 @@ import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Shared stream timeline for CarPlay screen + audio.
+ * Shared stream timeline for Host video + protocol audio (AAP / CarPlay).
  *
  * DiPlay paces video from the screen-header NTP field and audio from RTP timestamps.
  * Independent counters starting at 0 (and audio SETUP after the encoder is already
  * running) make audio lead/lag the picture. Both sides read the same
  * [elapsedRealtimeNanos] epoch instead.
  */
-object CarPlayMediaClock {
+object MediaClock {
     private val epochElapsedNs = AtomicLong(0L)
 
     /** Mark t=0 for a new RECORD / screen arm. Safe to call again on re-SETUP. */

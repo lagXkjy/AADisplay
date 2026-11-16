@@ -1,10 +1,10 @@
 package io.github.nitsuya.aa.display.carplay
 
-import io.github.nitsuya.aa.display.media.host.CarPlayAppPickerOverlay
-import io.github.nitsuya.aa.display.media.host.CarPlayGlCompositor
-import io.github.nitsuya.aa.display.media.host.CarPlayImeChip
-import io.github.nitsuya.aa.display.media.host.CarPlayInputBridge
-import io.github.nitsuya.aa.display.media.host.CarPlayRecentsOverlay
+import io.github.nitsuya.aa.display.media.host.HostAppPickerOverlay
+import io.github.nitsuya.aa.display.media.host.HostGlCompositor
+import io.github.nitsuya.aa.display.media.host.HostImeChip
+import io.github.nitsuya.aa.display.media.host.HostInputBridge
+import io.github.nitsuya.aa.display.media.host.HostRecentsOverlay
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * CarPlay-only Host runtime: dual GLES [SurfaceTexture] → [CarPlayGlCompositor] + split VDs.
+ * CarPlay-only Host runtime: dual GLES [SurfaceTexture] → [HostGlCompositor] + split VDs.
  *
  * Owned by [CarPlayProjectionService], **not** [CarPlayHostActivity]. Activity is only an
  * optional trampoline for BAL / process visibility. Video must not depend on Activity
@@ -33,7 +33,7 @@ object CarPlayHostRuntime {
     private val bootLock = Any()
 
     @Volatile
-    private var compositor: CarPlayGlCompositor? = null
+    private var compositor: HostGlCompositor? = null
 
     @Volatile
     private var primarySurface: Surface? = null
@@ -83,7 +83,7 @@ object CarPlayHostRuntime {
 
     fun isRunning(): Boolean = compositor != null && started.get()
 
-    fun compositorOrNull(): CarPlayGlCompositor? = compositor
+    fun compositorOrNull(): HostGlCompositor? = compositor
 
     /**
      * Destroy leftover system_server split VDs when this process is listen-only
@@ -172,7 +172,7 @@ object CarPlayHostRuntime {
             val paneW = (w / 2).coerceAtLeast(16)
             // CarPlay host opts into fully-static hold (encoder idle while the composed
             // frame cannot change). AAP keeps the legacy always-swap path.
-            val gl = CarPlayGlCompositor(staticHold = true)
+            val gl = HostGlCompositor(staticHold = true)
             try {
                 gl.start(paneW, h, dpi)
             } catch (e: Throwable) {
@@ -191,19 +191,19 @@ object CarPlayHostRuntime {
             compositor = gl
             primarySurface = primary
             secondarySurface = secondary
-            CarPlayInputBridge.shellWidthPx = w
-            CarPlayInputBridge.shellHeightPx = h
-            CarPlayInputBridge.densityDpi = dpi
+            HostInputBridge.shellWidthPx = w
+            HostInputBridge.shellHeightPx = h
+            HostInputBridge.densityDpi = dpi
             // Soft reconnect keeps system_server VDs + live ratio; resetting GL to 0.5
             // draws half-strips over 302/968 buffers → black gutters around the divider
             // (seen on DiPlay after HostRuntime restart). Prefer live → snapshot → default.
             val bootRatio = resolveBootRatio(app)
-            CarPlayInputBridge.primaryRatio = bootRatio
+            HostInputBridge.primaryRatio = bootRatio
             syncGlBuffersForRatio(gl, bootRatio, w, h, dpi)
             CarPlayProjectionService.attachGlCompositor(gl)
-            CarPlayAppPickerOverlay.bindContext(app)
-            CarPlayImeChip.bind(app)
-            CarPlayWheelController.onRecentsToggle = { CarPlayRecentsOverlay.toggle() }
+            HostAppPickerOverlay.bindContext(app)
+            HostImeChip.bind(app)
+            CarPlayWheelController.onRecentsToggle = { HostRecentsOverlay.toggle() }
             pendingCreateW = w
             pendingCreateH = h
             pendingCreateDpi = dpi
@@ -282,7 +282,7 @@ object CarPlayHostRuntime {
     }
 
     private fun syncGlBuffersForRatio(
-        gl: CarPlayGlCompositor,
+        gl: HostGlCompositor,
         ratio: Float,
         width: Int,
         height: Int,
@@ -329,7 +329,7 @@ object CarPlayHostRuntime {
                 return true
             }
             val dpi = resolveEncodeDpi()
-            val ratio = CarPlayInputBridge.primaryRatio.coerceIn(
+            val ratio = HostInputBridge.primaryRatio.coerceIn(
                 SplitPane.MIN_RATIO,
                 SplitPane.MAX_RATIO,
             )
@@ -337,9 +337,9 @@ object CarPlayHostRuntime {
             pendingCreateH = height
             pendingCreateDpi = dpi
             pendingCreateRatio = ratio
-            CarPlayInputBridge.shellWidthPx = width
-            CarPlayInputBridge.shellHeightPx = height
-            CarPlayInputBridge.densityDpi = dpi
+            HostInputBridge.shellWidthPx = width
+            HostInputBridge.shellHeightPx = height
+            HostInputBridge.densityDpi = dpi
             syncGlBuffersForRatio(gl, ratio, width, height, dpi)
             requestCreateSplitDisplay("resize-${width}x$height")
             Log.i(
@@ -369,7 +369,7 @@ object CarPlayHostRuntime {
             val dpi = resolveEncodeDpi()
             if (dpi == pendingCreateDpi && gl.currentDensityDpi() == dpi) return
             pendingCreateDpi = dpi
-            CarPlayInputBridge.densityDpi = dpi
+            HostInputBridge.densityDpi = dpi
             gl.updateDensityDpi(dpi)
             val w = pendingCreateW.takeIf { it > 0 } ?: CarPlayConsts.ENCODE_WIDTH
             val h = pendingCreateH.takeIf { it > 0 } ?: CarPlayConsts.ENCODE_HEIGHT
@@ -422,8 +422,8 @@ object CarPlayHostRuntime {
                 ProjectionSessionGate.OWNER_CARPLAY,
             )
             if (destroyShared) {
-                CarPlayAppPickerOverlay.unbind()
-                CarPlayImeChip.unbind()
+                HostAppPickerOverlay.unbind()
+                HostImeChip.unbind()
                 runCatching { CoreApi.setPaneSurface(SplitPane.PRIMARY, null) }
                 runCatching { CoreApi.setPaneSurface(SplitPane.SECONDARY, null) }
                 runCatching { CoreApi.onDestroyDisplay() }
@@ -454,13 +454,13 @@ object CarPlayHostRuntime {
             val snap = runCatching { LastSplitStore.load(ctx.contentResolver) }.getOrNull()
             snap?.primaryRatio?.let { r ->
                 val clamped = r.coerceIn(SplitPane.MIN_RATIO, SplitPane.MAX_RATIO)
-                if (Math.abs(clamped - CarPlayInputBridge.primaryRatio) > 0.02f) {
-                    CarPlayInputBridge.primaryRatio = clamped
+                if (Math.abs(clamped - HostInputBridge.primaryRatio) > 0.02f) {
+                    HostInputBridge.primaryRatio = clamped
                     runCatching { CoreApi.setSplitRatio(clamped) }
                 }
             }
             snap?.fullscreenPane?.takeIf { SplitPane.isFullscreenPane(it) }?.let { fs ->
-                CarPlayInputBridge.fullscreenPane = fs
+                HostInputBridge.fullscreenPane = fs
                 runCatching { CoreApi.setSplitFullscreen(fs) }
             }
             val defaults = arrayOf(

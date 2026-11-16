@@ -34,13 +34,13 @@ import kotlin.math.max
  * CarPlay Host **Canvas** app picker (tee encode path).
  *
  * Host has no Window — View snapshot + [android.view.View.dispatchTouchEvent] breaks
- * RecyclerView scroll/click. Draw + hit-test like [CarPlayRecentsOverlay].
+ * RecyclerView scroll/click. Draw + hit-test like [HostRecentsOverlay].
  *
  * Visuals: scrim,「选择应用」,「最近」/「全部应用」, rounded icons,
  * bottom「关闭」bar. Icons use BitmapShader round-rect (Launcher3 / Romain Guy pattern)
  * — no third-party UI library on the encode canvas.
  */
-object CarPlayAppPickerOverlay {
+object HostAppPickerOverlay {
     private val TAG = HostEncodeConsts.TAG
 
     private const val COLS = 6
@@ -156,7 +156,7 @@ object CarPlayAppPickerOverlay {
         touchMoved = false
         // Mark visible before closing Recents so shell-capture does not drop in between.
         visible.set(true)
-        CarPlayRecentsOverlay.close()
+        HostRecentsOverlay.close()
         HidShellOverlayGate.sync()
         val gen = loadGeneration.incrementAndGet()
         loadExecutor.execute {
@@ -286,7 +286,7 @@ object CarPlayAppPickerOverlay {
                 if (dy > TAP_SLOP_NORM || dx > TAP_SLOP_NORM) {
                     touchMoved = true
                 }
-                val h = CarPlayInputBridge.shellHeightPx.coerceAtLeast(1).toFloat()
+                val h = HostInputBridge.shellHeightPx.coerceAtLeast(1).toFloat()
                 val gridTop = h * GRID_TOP
                 val closeTop = h * (1f - CLOSE_BOTTOM - CLOSE_H)
                 val viewport = (closeTop - h * 0.015f - gridTop).coerceAtLeast(1f)
@@ -317,8 +317,8 @@ object CarPlayAppPickerOverlay {
         }
 
         // Use live encode size (AAP / CarPlay may differ from ENCODE_* defaults).
-        val h = CarPlayInputBridge.shellHeightPx.coerceAtLeast(1).toFloat()
-        val w = CarPlayInputBridge.shellWidthPx.coerceAtLeast(1).toFloat()
+        val h = HostInputBridge.shellHeightPx.coerceAtLeast(1).toFloat()
+        val w = HostInputBridge.shellWidthPx.coerceAtLeast(1).toFloat()
         val padX = w * PAD_X
         val gridTop = h * GRID_TOP
         val closeTopPx = h * closeTopNorm

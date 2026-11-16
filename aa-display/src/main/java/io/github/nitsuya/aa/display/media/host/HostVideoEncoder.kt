@@ -20,14 +20,14 @@ import kotlin.concurrent.thread
  * AVC encoder for the CarPlay screen stream.
  *
  * Two input modes:
- *  - Surface input (preferred): [CarPlayGlCompositor] (or Canvas tee) feeds
+ *  - Surface input (preferred): [HostGlCompositor] (or Canvas tee) feeds
  *    [createInputSurface] — C2 does RGB→YUV in hardware.
  *  - Buffer input (fallback): rotating ARGB8888 slots + worker NV12 conversion.
  *
  * Host GPU path consumes [inputSurfaceOrNull] exclusively via EGL; Canvas tee must not
  * [encodeCanvas] the same Surface concurrently.
  */
-class CarPlayVideoEncoder(
+class HostVideoEncoder(
     /**
      * bytes, ptsUs, isKey, isCodecConfig. The `bytes` array is a pooled buffer that
      * is reclaimed as soon as this callback returns — consumers must not retain it
@@ -326,8 +326,8 @@ class CarPlayVideoEncoder(
                 val nv12 = nv12Slots[slotIndex]
                 input.clear()
                 input.put(nv12)
-                CarPlayMediaClock.ensureRunning()
-                val pts = CarPlayMediaClock.videoTimestampNs() / 1_000L
+                MediaClock.ensureRunning()
+                val pts = MediaClock.videoTimestampNs() / 1_000L
                 frameIndex++
                 encoder.queueInputBuffer(inIndex, 0, nv12.size, pts, 0)
             } catch (e: Throwable) {
@@ -509,7 +509,7 @@ class CarPlayVideoEncoder(
         // REPEAT (or a mis-scaled value) can re-emit faster than the GL supply cadence
         // and flood the single AAP USB writer → audio queue stall → TLS NONCE-GAP drop.
         // A 1e9/rate "nanoseconds" value instead starved static scenes into black.
-        // Wire pacing for static scenes is owned by CarPlayGlCompositor: it still
+        // Wire pacing for static scenes is owned by HostGlCompositor: it still
         // swapBuffers the previous color buffer with a monotonic PTS, without redraw.
         try {
             format.setInteger(
