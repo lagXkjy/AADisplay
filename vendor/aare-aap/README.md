@@ -16,3 +16,8 @@ Local overlays (kept across syncs):
 - `Cryptor`: TLS nonce diagnostics (replay / NONCE-GAP / desync classification).
 - `MediaChannels`: `VideoChannel.onVideoFocusMode` +
   `PROJECTED_NO_INPUT_FOCUS` → re-request full `PROJECTED`.
+- `MediaChannels`: `MediaSinkChannel.canSend()` time gate — a full ack window
+  un-acked for `ackStallMs` promotes to ackless. The count-only `noteAttempt`
+  never advances once the window gates the attempts, so a head unit that never
+  acks (newer protocol versions) parked the video stream forever (2026-11-15
+  field case: no acks, 8-frame drop loop, key-frame flood).

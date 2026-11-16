@@ -149,8 +149,23 @@ abstract class MediaSinkChannel(service: Service, name: String, private val code
         }
     }
 
-    /** Whether the in-flight window has room for one more message. */
-    protected fun canSend() = ackless || unacked.get() < maxUnacked
+    /**
+     * Whether the in-flight window has room for one more message.
+     *
+     * A full window that has gone quiet for [ackStallMs] counts as stalled rather than
+     * throttled (#82): a healthy head unit drains the window in ms and holds acks at most a
+     * few hundred ms to pace us, so a full, un-acked window cannot be legitimate pacing.
+     * Without this, a head unit that never acks (newer protocol versions) or stops acking
+     * mid-stream parks the stream forever: [noteAttempt] only advances on a send that
+     * actually happens, and once the window is full nothing is attempted, so its count
+     * never reaches the ackless threshold.
+     */
+    protected fun canSend(): Boolean {
+        if (ackless) return true
+        val inFlight = unacked.get()
+        return inFlight < maxUnacked ||
+            inFlight >= maxUnacked && (System.nanoTime() - lastAckNs) / 1_000_000 >= ackStallMs
+    }
 
     /**
      * Sends a DATA message. [buf] must have 10 bytes of headroom before [offset] (id + timestamp),

@@ -61,6 +61,13 @@
 
 算法移植自 AARE `extract_key.py`（GPL-3.0）。**不**把 Google 私钥打进发布包。
 
+## USB 链路挂起 → 车机卡死（2026-11-15 现场）
+
+三星 F721B + 某车机：健康会话中主机侧 USB 挂起 16.5s（一次 39.9KB 写 park 后恢复）。该内核无 dwc3 `lpm` sysfs，`linkState()` 恒 `unknown`，stall 看门狗按「5s 阻塞 + 10s 维持」杀掉健康会话 → 自动重连时车机认为旧会话仍活（沉默 / 收数据不 ACK）→ 画面永久停。**恢复只能靠车机复位**。
+
+- 已修：`vendor/aare-aap` `MediaSinkChannel.canSend()` 加时间闸——窗口满且 `ackStallMs`(2s) 无 ACK 即转 ackless。原 `noteAttempt` 计数只随真实发送推进，窗口满后视频（`pump` 被 `canSend` 门控）永远到不了 ackless 阈值 → 从不 ACK 的车机（新协议版本）视频永久停摆、8 帧队列丢弃循环 + 关键帧刷屏。音频丢块路径本就自带 `noteAttempt`，不受影响；健康车机窗口 ms 级排空，无行为变化。
+- 遗留：`lpm` 缺失时看门狗仍是盲的（`power/runtime_status` 语义不同——park 写期间驱动保持 active，且映射为可读值会把 `linkConfirmed` 翻真、把 200ms 小睡变成 immediateKill，不能当替代）。真正修复需内核暴露链路态或专门策略评估，未动。
+
 ## 协议来源
 
-`vendor/aare-aap`：vendored [prototux/AARE](https://github.com/prototux/AARE) `aap` 模块（GPL-3.0-or-later），当前 pin tag `v1.5.0`（无线 WPP 回 `phone_info`＋全链路 ping、音频 ack 停摆自愈、证书拒绝三态、USB 断链链路快照、focus `focusHeard`、触控主屏优先；本地叠层见 `vendor/aare-aap/README.md`）。
+`vendor/aare-aap`：vendored [prototux/AARE](https://github.com/prototux/AARE) `aap` 模块（GPL-3.0-or-later），当前 pin tag `v1.5.0`（无线 WPP 回 `phone_info`＋全链路 ping、音频 ack 停摆自愈、视频 ack 停摆自愈（`canSend` 时间闸）、证书拒绝三态、USB 断链链路快照、focus `focusHeard`、触控主屏优先；本地叠层见 `vendor/aare-aap/README.md`）。

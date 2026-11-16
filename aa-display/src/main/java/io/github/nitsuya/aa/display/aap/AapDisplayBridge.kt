@@ -183,9 +183,9 @@ class AapDisplayBridge(
         // Same looper as boot()/cleanup callers: run the teardown synchronously so a
         // queued stop cannot overtake a newer session's start posted behind it.
         if (Looper.myLooper() == main.looper) {
-            tearDown("stop")
+            tearDown()
         } else {
-            main.post { tearDown("stop") }
+            main.post { tearDown() }
         }
     }
 
@@ -378,9 +378,9 @@ class AapDisplayBridge(
         }, 800)
     }
 
-    private fun tearDown(reason: String) {
+    private fun tearDown() {
         if (!running.getAndSet(false) && compositor == null) return
-        Log.i(AapConsts.TAG, "AapDisplayBridge tearDown $reason")
+        Log.i(AapConsts.TAG, "AapDisplayBridge tearDown")
         main.removeCallbacks(syncBridgeLayoutRunnable)
         main.removeCallbacks(vdCreateRetryRunnable)
         vdCreateRetries = 0
