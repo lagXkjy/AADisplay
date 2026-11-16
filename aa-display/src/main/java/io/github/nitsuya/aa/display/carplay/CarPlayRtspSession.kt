@@ -35,6 +35,8 @@ import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -143,6 +145,12 @@ class CarPlayRtspSession(
     private companion object {
         /** Min gap between non-forced reclaims (BORROW restore path). */
         private const val MODES_RECLAIM_MIN_GAP_MS = 8_000L
+        /**
+         * Trailing settle before the phone re-asserts phone-owns after a screen-only
+         * restore. Delphi polls backupCamera (~16 s) then uiNotification right after;
+         * the re-claim must land after the HU finishes the whole restore burst.
+         */
+        private const val MODES_RESTORE_SETTLE_MS = 2_000L
         /** After the control pump is up, do not hold AAC RTP longer than this for the claim. */
         private const val AAC_CLAIM_FALLBACK_MS = 2_000L
         /** Rate limit for MainAudio-restore audio re-SETUP (source flaps). */
@@ -162,6 +170,36 @@ class CarPlayRtspSession(
     /** CSeq for pump-thread POST /feedback (high band — avoids handshake cseq clash). */
     private val feedbackCseq = AtomicInteger(900_000)
     private val controlPumpThread = AtomicReference<Thread?>(null)
+    /**
+     * Trailing-edge re-claim for screen-only restores (Delphi backupCamera /
+     * uiNotification poll flaps). One pending task, rescheduled on every restore,
+     * fired [MODES_RESTORE_SETTLE_MS] after the *last* one: a re-claim POST racing the
+     * HU's own restore re-latches the Audi mixer (periodic audio 卡一下), while
+     * never-POST would drop speakers/HID. Audio restores keep the immediate path.
+     */
+    private val restoreReclaimScheduler =
+        Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "carplay-restore-reclaim").apply { isDaemon = true }
+        }
+    private val restoreReclaimLock = Any()
+    private var restoreReclaimTask: ScheduledFuture<*>? = null
+
+    private fun scheduleRestoredReclaim() {
+        synchronized(restoreReclaimLock) {
+            if (!running.get() || !streaming.get()) return
+            restoreReclaimTask?.cancel(false)
+            restoreReclaimTask = restoreReclaimScheduler.schedule(
+                {
+                    if (!running.get() || !streaming.get()) return@schedule
+                    runCatching { modesRestored.get()?.invoke() }
+                        .onFailure { e -> Log.w(CarPlayConsts.TAG, "restored re-claim failed", e) }
+                },
+                MODES_RESTORE_SETTLE_MS,
+                TimeUnit.MILLISECONDS,
+            )
+        }
+    }
+
     private val timing = AtomicReference<CarPlayTiming?>(null)
     private val keepAlive = AtomicReference<DatagramSocket?>(null)
     private val lastCodecConfig = AtomicReference<ByteArray?>(null)
@@ -1092,15 +1130,22 @@ class CarPlayRtspSession(
                     CarPlayWheelController.onHidKey(dev, code, pressed, extra)
                 },
                 onIapMessage = { frame -> wifi?.onInbound(frame) },
-                onModesRestoredToPhone = {
-                    thread(name = "carplay-modes-restored", isDaemon = true) {
-                        try {
-                            Thread.sleep(80L)
-                        } catch (_: InterruptedException) {
-                            return@thread
+                onModesRestoredToPhone = { audioRestored ->
+                    if (audioRestored) {
+                        // Real audio restore (FM / call return): keep the 09d0856
+                        // immediate re-claim; restartAudioStreams re-claims again
+                        // after its own settle.
+                        thread(name = "carplay-modes-restored", isDaemon = true) {
+                            try {
+                                Thread.sleep(80L)
+                            } catch (_: InterruptedException) {
+                                return@thread
+                            }
+                            if (!running.get() || !streaming.get()) return@thread
+                            modesRestored.get()?.invoke()
                         }
-                        if (!running.get() || !streaming.get()) return@thread
-                        modesRestored.get()?.invoke()
+                    } else {
+                        scheduleRestoredReclaim()
                     }
                 },
                 onMainAudioRestored = {

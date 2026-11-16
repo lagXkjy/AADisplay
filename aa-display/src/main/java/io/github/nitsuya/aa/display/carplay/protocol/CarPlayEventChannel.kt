@@ -43,7 +43,7 @@ class CarPlayEventChannel private constructor(
      * control channel can POST `modesChanged` (speakers/HID come back). Never call this
      * on BORROW/TAKE — reclaiming mid-borrow made Audi silent with RTP still flowing.
      */
-    private val onModesRestoredToPhone: () -> Unit,
+    private val onModesRestoredToPhone: (audioRestored: Boolean) -> Unit,
     /**
      * MainAudio specifically left the HU and came back to the phone (FM / call →
      * CarPlay source). The HU's CarPlay audio engine was reset while the other source
@@ -273,7 +273,7 @@ class CarPlayEventChannel private constructor(
                 )
                 if (restored) {
                     try {
-                        onModesRestoredToPhone()
+                        onModesRestoredToPhone(mainAudioRestoredPending)
                     } catch (e: Throwable) {
                         Log.w(CarPlayConsts.TAG, "onModesRestoredToPhone failed", e)
                     }
@@ -724,7 +724,7 @@ class CarPlayEventChannel private constructor(
             onTouch: (MotionEvent) -> Unit,
             onHidKey: (Int, Int, Boolean, Int) -> Unit,
             onIapMessage: (ByteArray) -> Unit = {},
-            onModesRestoredToPhone: () -> Unit = {},
+            onModesRestoredToPhone: (audioRestored: Boolean) -> Unit = {},
             onMainAudioRestored: () -> Unit = {},
         ): CarPlayEventChannel? {
             if (eventPort <= 0 || eventPort > 65535) {
