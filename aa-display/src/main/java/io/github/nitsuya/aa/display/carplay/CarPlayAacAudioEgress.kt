@@ -198,9 +198,10 @@ class CarPlayAacAudioEgress(
         txSocket = socket
         val target = InetSocketAddress(host, dataPort)
         val cipher = Cipher.getInstance("ChaCha20-Poly1305")
-        // Session buffers: the pacing thread must not allocate per packet (the PCM
-        // egress holds the same invariant — the only remaining per-packet allocation
-        // is the 16-byte tag from doFinal()).
+        // Session buffers: pacing thread must not allocate per packet. Seal writes
+        // ciphertext||tag straight into [datagram] via doFinal(in, out) — same wire
+        // bytes as 2.0's doFinal(payload). (Cipher.update(buf) does NOT encrypt
+        // in-place; discarding its return and shipping [buf] sent plaintext+tag.)
         val rtp = ByteArray(12)
         val aad = ByteArray(8)
         val nonceBuf = ByteArray(12) // bytes 0..3 stay zero; 4..11 = LE counter
@@ -325,7 +326,6 @@ class CarPlayAacAudioEgress(
                 rtp[11] = (0).toByte()
                 System.arraycopy(rtp, 4, aad, 0, 8)
                 // Periodic + first hold of a streak + every silence (silence is rarer).
-                // Captured pre-encrypt: the in-place update overwrites the plaintext below.
                 val logGap = usedSilence || (usedHold && consecutiveGapFrames == 1)
                 val doLog = packets + 1 <= 5 || (packets + 1) % 500 == 0 || logGap
                 var head = ""
@@ -342,15 +342,11 @@ class CarPlayAacAudioEgress(
                 nonceCounter++
                 cipher.init(Cipher.ENCRYPT_MODE, keySpec, IvParameterSpec(nonceBuf))
                 cipher.updateAAD(aad)
-                // In-place encrypt + tag-only final: same ciphertext||tag wire bytes as
-                // doFinal(payload), without a payload-size allocation on the pacer.
-                cipher.update(payloadBuf, 0, auLen)
-                val tag = cipher.doFinal()
-                val wireLen = 12 + auLen + tag.size + 8
                 System.arraycopy(rtp, 0, datagram, 0, 12)
-                System.arraycopy(payloadBuf, 0, datagram, 12, auLen)
-                System.arraycopy(tag, 0, datagram, 12 + auLen, tag.size)
-                System.arraycopy(nonceBuf, 4, datagram, 12 + auLen + tag.size, 8)
+                // ciphertext||tag into datagram[12..] — zero alloc, 2.0 wire semantics.
+                val sealedLen = cipher.doFinal(payloadBuf, 0, auLen, datagram, 12)
+                System.arraycopy(nonceBuf, 4, datagram, 12 + sealedLen, 8)
+                val wireLen = 12 + sealedLen + 8
                 udp.length = wireLen
                 socket.send(udp)
                 sequence = (sequence + 1) and 0xffff

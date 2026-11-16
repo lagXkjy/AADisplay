@@ -258,15 +258,13 @@ class CarPlayAudioEgress(
                 nonceCounter++
                 cipher.init(Cipher.ENCRYPT_MODE, keySpec, IvParameterSpec(nonceBuf))
                 cipher.updateAAD(aad)
-                // In-place encrypt + tag-only final: same ciphertext||tag wire bytes as
-                // doFinal(payload), without a full-size allocation on the pacing thread.
-                cipher.update(payload)
-                val tag = cipher.doFinal()
                 System.arraycopy(rtp, 0, datagram, 0, 12)
-                System.arraycopy(payload, 0, datagram, 12, bytesPerPacket)
-                System.arraycopy(tag, 0, datagram, 12 + bytesPerPacket, tag.size)
-                System.arraycopy(nonceBuf, 4, datagram, 12 + bytesPerPacket + tag.size, 8)
-                udp.length = datagram.size
+                // ciphertext||tag into datagram[12..] — zero alloc, same wire as 2.0
+                // doFinal(payload). Cipher.update(buf) is NOT in-place; the prior
+                // pattern discarded ciphertext and shipped plaintext+tag (HU silence).
+                val sealedLen = cipher.doFinal(payload, 0, bytesPerPacket, datagram, 12)
+                System.arraycopy(nonceBuf, 4, datagram, 12 + sealedLen, 8)
+                udp.length = 12 + sealedLen + 8
                 socket.send(udp)
                 sequence = (sequence + 1) and 0xffff
                 packets++
