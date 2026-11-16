@@ -30,8 +30,14 @@ data class HostBootParams(
     /** 0 → width - 2*insetX / height - 2*insetY. */
     val contentWidth: Int = 0,
     val contentHeight: Int = 0,
-    /** AAP: drop Delay-Destroy VDs before recreate so dpi reload is clean. */
-    val destroyExistingBeforeCreate: Boolean = false,
+    /**
+     * AAP: mark the previous display session as gone (CoreApi.onDestroyDisplay → 180 s
+     * Delay Destroy) before (re)creating, so the dpi reload starts from a clean state.
+     * The subsequent create resumes the session (soft reconnect / hard create) and
+     * cancels the countdown — the VDs are NOT destroyed eagerly; they are only released
+     * if the session genuinely ends.
+     */
+    val invalidateExistingBeforeCreate: Boolean = false,
     /** AAP: warm launchable list while GL boots. */
     val prefetchPicker: Boolean = false,
     val hooks: HostSessionHooks = HostSessionHooks(),
@@ -68,7 +74,20 @@ interface HostDisplaySession {
         timeoutMs: Long = 5_000L,
     ): Boolean
 
-    fun resizeShell(width: Int, height: Int, densityDpi: Int = 0): Boolean
+    /**
+     * [contentInsetX] / [contentInsetY] / [contentWidth] / [contentHeight] re-apply the
+     * HU-visible content rect (HUIG margins). All four zeros = "keep the current rect"
+     * (CarPlay's plain call passes nothing); 0 width/height = full canvas minus insets.
+     */
+    fun resizeShell(
+        width: Int,
+        height: Int,
+        densityDpi: Int = 0,
+        contentInsetX: Int = 0,
+        contentInsetY: Int = 0,
+        contentWidth: Int = 0,
+        contentHeight: Int = 0,
+    ): Boolean
 
     /** Status-page DPI apply while Host is live; no-op when idle. */
     fun applyConfiguredDpi()

@@ -134,7 +134,7 @@ class AapDisplayBridge(
                     contentInsetY = insetY,
                     contentWidth = contentW,
                     contentHeight = contentH,
-                    destroyExistingBeforeCreate = true,
+                    invalidateExistingBeforeCreate = true,
                     prefetchPicker = true,
                     hooks = HostSessionHooks(
                         onDisplayAvailable = { _, create ->
@@ -150,6 +150,11 @@ class AapDisplayBridge(
                 onStatus("打开画面失败，请重试")
                 return@post
             }
+            // ensureStartedSync is a no-op on an already-running Host: when the HU
+            // renegotiated a different resolution / margin on (re)connect, resize the
+            // canvas + split VDs and re-apply the HUIG content rect. Same size/dpi/rect
+            // is a cheap no-op (resizeShell early return) — mirrors CarPlay's re-SETUP path.
+            session.resizeShell(width, height, dpi, insetX, insetY, contentW, contentH)
             session.updateDensityDpi(dpi)
             ensureFeedArmed()
             Log.i(
@@ -220,12 +225,19 @@ class AapDisplayBridge(
         main.postDelayed({
             if (!session.isRunning()) return@postDelayed
             runCatching {
-                val snap = loadSnapshot()
-                snap?.primaryPackage?.takeIf { it.isNotBlank() }?.let {
-                    CoreApi.startActivityOnPane(it, 0, SplitPane.PRIMARY)
-                }
-                snap?.secondaryPackage?.takeIf { it.isNotBlank() }?.let {
-                    CoreApi.startActivityOnPane(it, 0, SplitPane.SECONDARY)
+                val snap = loadSnapshot() ?: return@runCatching
+                for (pane in intArrayOf(SplitPane.PRIMARY, SplitPane.SECONDARY)) {
+                    val stored =
+                        if (pane == SplitPane.PRIMARY) snap.primaryPackage else snap.secondaryPackage
+                    val pkg = stored?.takeIf { it.isNotBlank() } ?: continue
+                    // The system-side SplitLaunchRestore is already (re)launching the
+                    // snapshot stack; only fill a pane that is still empty. A blind
+                    // startActivityOnPane re-pushes the task mid-restore and can flicker
+                    // (CarPlayHostBoot uses the same guard).
+                    val current = runCatching { CoreApi.getPanePackage(pane) }.getOrNull()
+                    if (current.isNullOrEmpty()) {
+                        CoreApi.startActivityOnPane(pkg, 0, pane)
+                    }
                 }
             }
         }, 800)

@@ -65,6 +65,15 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
     @Volatile
     private var pendingCreateRatio = SplitPane.DEFAULT_RATIO
 
+    /**
+     * Content rect (insets + size) last applied to the GL compositor.
+     * [pendingContentW] / [pendingContentH] <= 0 = full canvas (no margins).
+     */
+    private var pendingContentLeft = 0
+    private var pendingContentTop = 0
+    private var pendingContentW = 0
+    private var pendingContentH = 0
+
     @Volatile
     private var encodeCanvasW = 0
 
@@ -222,7 +231,7 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
                 else -> (encodeH - insetY * 2).coerceAtLeast(16)
             }
             val dpi = resolveEncodeDpi(params.densityDpi)
-            if (params.destroyExistingBeforeCreate) {
+            if (params.invalidateExistingBeforeCreate) {
                 if (ProjectionSessionGate.isOwnedByOther(params.ownerKey)) {
                     Log.i(tag, "pre-boot destroy skipped — other egress owns displays")
                 } else {
@@ -276,6 +285,10 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
             pendingCreateH = contentH
             pendingCreateDpi = dpi
             pendingCreateRatio = bootRatio
+            pendingContentLeft = insetX
+            pendingContentTop = insetY
+            pendingContentW = contentW
+            pendingContentH = contentH
             vdCreateRetries = 0
             requestCreateSplitDisplay("boot")
             mainHandler.removeCallbacks(vdCreateRetryRunnable)
@@ -367,17 +380,25 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
         gl.syncPaneBuffers(left, right, height)
     }
 
-    override fun resizeShell(width: Int, height: Int, densityDpi: Int): Boolean {
+    override fun resizeShell(
+        width: Int,
+        height: Int,
+        densityDpi: Int,
+        contentInsetX: Int,
+        contentInsetY: Int,
+        contentWidth: Int,
+        contentHeight: Int,
+    ): Boolean {
         val w = width.coerceAtLeast(16)
         val h = height.coerceAtLeast(16)
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            return resizeShellMain(w, h, densityDpi)
+            return resizeShellMain(w, h, densityDpi, contentInsetX, contentInsetY, contentWidth, contentHeight)
         }
         val ok = AtomicBoolean(false)
         val done = CountDownLatch(1)
         mainHandler.post {
             try {
-                ok.set(resizeShellMain(w, h, densityDpi))
+                ok.set(resizeShellMain(w, h, densityDpi, contentInsetX, contentInsetY, contentWidth, contentHeight))
             } finally {
                 done.countDown()
             }
@@ -386,12 +407,46 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
         return ok.get()
     }
 
-    private fun resizeShellMain(width: Int, height: Int, densityDpi: Int): Boolean {
+    private fun resizeShellMain(
+        width: Int,
+        height: Int,
+        densityDpi: Int,
+        contentInsetX: Int,
+        contentInsetY: Int,
+        contentWidth: Int,
+        contentHeight: Int,
+    ): Boolean {
         synchronized(bootLock) {
             if (!started.get()) return false
             val gl = compositor ?: return false
-            if (pendingCreateW == width && pendingCreateH == height &&
-                (densityDpi <= 0 || densityDpi == pendingCreateDpi)
+            // Unspecified rect (all zeros) keeps the currently applied insets, scaled to
+            // the (possibly new) canvas. Both protocols store rect = full − 2·inset, so
+            // re-deriving from the insets is exact.
+            val rectSpecified = contentInsetX != 0 || contentInsetY != 0 ||
+                contentWidth != 0 || contentHeight != 0
+            val left = if (rectSpecified) contentInsetX.coerceAtLeast(0) else pendingContentLeft
+            val top = if (rectSpecified) contentInsetY.coerceAtLeast(0) else pendingContentTop
+            val cw = (
+                when {
+                    !rectSpecified -> width - 2 * pendingContentLeft
+                    contentWidth > 0 -> contentWidth
+                    else -> width - contentInsetX * 2
+                }
+            ).coerceAtLeast(16)
+            val ch = (
+                when {
+                    !rectSpecified -> height - 2 * pendingContentTop
+                    contentHeight > 0 -> contentHeight
+                    else -> height - contentInsetY * 2
+                }
+            ).coerceAtLeast(16)
+            // No-op only when canvas, dpi AND the content rect are all unchanged — an HU
+            // can renegotiate margins at the same resolution, and the first resize after
+            // boot must not re-issue create/setContentRect for an identical state.
+            if (encodeCanvasW == width && encodeCanvasH == height &&
+                (densityDpi <= 0 || densityDpi == pendingCreateDpi) &&
+                left == pendingContentLeft && top == pendingContentTop &&
+                cw == pendingContentW && ch == pendingContentH
             ) {
                 return true
             }
@@ -402,18 +457,30 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
             )
             encodeCanvasW = width
             encodeCanvasH = height
-            pendingCreateW = width
-            pendingCreateH = height
+            // The split VDs follow the content rect (boot semantics: margins are cropped
+            // by the HU); the GL canvas stays the full encode size.
+            pendingCreateW = cw
+            pendingCreateH = ch
             pendingCreateDpi = dpi
             pendingCreateRatio = ratio
             HostInputBridge.shellWidthPx = width
             HostInputBridge.shellHeightPx = height
             HostInputBridge.densityDpi = dpi
-            syncGlBuffers(gl, ratio, width, height, dpi)
+            syncGlBuffers(gl, ratio, cw, ch, dpi)
+            if (left != pendingContentLeft || top != pendingContentTop ||
+                cw != pendingContentW || ch != pendingContentH
+            ) {
+                gl.setContentRect(left, top, cw, ch)
+            }
+            pendingContentLeft = left
+            pendingContentTop = top
+            pendingContentW = cw
+            pendingContentH = ch
             requestCreateSplitDisplay("resize-${width}x$height")
             Log.i(
                 activeHooks.logTag,
-                "HostDisplaySession resizeShell ${width}x$height dpi=$dpi ratio=$ratio",
+                "HostDisplaySession resizeShell ${width}x$height rect=$left,$top ${cw}x$ch " +
+                    "dpi=$dpi ratio=$ratio",
             )
             return true
         }
