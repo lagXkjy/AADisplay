@@ -101,6 +101,9 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
 
     override fun isRunning(): Boolean = compositor != null && started.get()
 
+    override fun isOwnedBy(ownerKey: String): Boolean =
+        ownerKey.isNotEmpty() && activeOwnerKey == ownerKey && isRunning()
+
     override fun setGlRateReport(report: ((Int, Float) -> Unit)?) {
         glRateReport = report
         compositor?.onRateReport = { target, actual -> report?.invoke(target, actual) }
@@ -496,6 +499,20 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
         synchronized(bootLock) {
             if (!started.get() && compositor == null) return
             val tag = activeHooks.logTag
+            // The shared Host belongs to whoever armed it. A stop from the other egress
+            // must not touch its GL / encoder / panes: it used to abandon the live owner's
+            // pane SurfaceTextures while its split VDs stayed (the branch below skips the
+            // VD teardown) → SurfaceFlinger spams dequeueBuffer -19 forever, AVC encoder
+            // idles, the HU never paints, and nothing re-arms it (the media facade never
+            // boots the Host — size / insets are protocol knowledge).
+            if (activeOwnerKey.isNotEmpty() && activeOwnerKey != ownerKey) {
+                Log.i(
+                    tag,
+                    "HostDisplaySession stop skip — armed by '$activeOwnerKey', " +
+                        "request '$ownerKey' reason=$reason",
+                )
+                return
+            }
             Log.i(tag, "HostDisplaySession stop reason=$reason displayId=$displayId")
             started.set(false)
             mainHandler.removeCallbacks(vdCreateRetryRunnable)

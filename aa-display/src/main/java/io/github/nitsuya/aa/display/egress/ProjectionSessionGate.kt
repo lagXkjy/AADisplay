@@ -14,9 +14,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * ([io.github.nitsuya.aa.display.xposed.ICoreManager.reportCarPlaySessionLive]);
  * system_server maps that to [io.github.nitsuya.aa.display.ui.window.DisplaySessionPolicy.onSecondaryEgressLiveChanged].
  *
- * Video is exclusive: [io.github.nitsuya.aa.display.media.host.HostDisplaySession]
- * owns the shared GL / split VDs while this bit is true — callers must not destroy
- * shared split VDs when [isOwnedByOther] is true for their own key.
+ * Video is exclusive: the shared GL / split VDs in
+ * [io.github.nitsuya.aa.display.media.host.HostDisplaySession] belong to whichever owner
+ * armed them. A channel must neither destroy **nor stop** the shared session while another
+ * owner is live ([isOwnedByOther] true for its own key); for "is my Host up" it must ask
+ * [io.github.nitsuya.aa.display.media.host.HostDisplaySession.isOwnedBy], never the bare
+ * aggregate liveness of the shared session.
  */
 object ProjectionSessionGate {
     const val OWNER_CARPLAY = "cp"

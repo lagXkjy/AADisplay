@@ -43,6 +43,14 @@ object CarPlayHostBoot {
 
     fun isRunning(): Boolean = session.isRunning()
 
+    /**
+     * Host up **and armed by CarPlay**. The session is a process singleton AAP uses too,
+     * so [isRunning] is not CarPlay state: with a live AAP picture it made the
+     * orchestrator's "settle CarPlay" path issue a CarPlay STOP that killed AAP's picture.
+     */
+    fun isCarPlayHostRunning(): Boolean =
+        session.isOwnedBy(ProjectionSessionGate.OWNER_CARPLAY)
+
     fun ensureStarted(context: Context) {
         appContext = context.applicationContext
         session.ensureStartedSync(context, bootParams(), timeoutMs = 0L)

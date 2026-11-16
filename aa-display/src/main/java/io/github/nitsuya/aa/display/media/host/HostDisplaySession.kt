@@ -49,6 +49,16 @@ interface HostDisplaySession {
     fun isRunning(): Boolean
 
     /**
+     * Running **and armed by [ownerKey]**.
+     *
+     * The Host is one process singleton shared by every egress, so [isRunning] alone is
+     * not "my picture" — it is true while the *other* channel owns the GL / split VDs.
+     * A protocol-side "is my Host up?" check must therefore ask this, not [isRunning]:
+     * otherwise settling an **idle** other channel tears down the one that is painting.
+     */
+    fun isOwnedBy(ownerKey: String): Boolean
+
+    /**
      * Boots GL + split VDs and returns when ready (or [timeoutMs] elapses).
      * [timeoutMs] <= 0: run sync on main, or post without waiting off-main.
      */
@@ -95,6 +105,11 @@ interface HostDisplaySession {
     /** Host GL booted / torn down; the facade rebinds (fresh Surface) or falls back. */
     fun setGlFeedListener(listener: GlFeedListener?)
 
+    /**
+     * Tear down this channel's Host. Only the egress that armed the session ([ownerKey]
+     * == the boot's ownerKey) may do it — a stop from the other channel is a no-op: the
+     * shared GL / pane Surfaces belong to the live owner (see [stop] impl).
+     */
     fun stop(ownerKey: String, reason: String)
 
     /**

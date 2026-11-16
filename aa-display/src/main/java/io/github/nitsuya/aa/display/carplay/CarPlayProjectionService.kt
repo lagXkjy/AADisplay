@@ -81,12 +81,16 @@ class CarPlayProjectionService : Service() {
         }
 
         override fun stopAndAwait(context: Context, timeoutMs: Long, pollMs: Long) {
-            if (!isSessionArmed() && !CarPlayHostBoot.isRunning()) return
+            // CarPlay-only state. [CarPlayHostBoot.isRunning] is the *shared* Host, which is
+            // true while AAP paints: the old check then issued a CarPlay STOP with nothing
+            // CarPlay held — startService(ACTION_STOP) created the FGS, whose tearDown tore
+            // down AAP's GL / encoder (HU audio up, video black).
+            if (!isSessionArmed() && !CarPlayHostBoot.isCarPlayHostRunning()) return
             Log.i(CarPlayConsts.TAG, "CarPlay stop (await)")
             finishHost(context)
             stop(context)
             val deadline = SystemClock.elapsedRealtime() + timeoutMs
-            while (isSessionArmed() || CarPlayHostBoot.isRunning()) {
+            while (isSessionArmed() || CarPlayHostBoot.isCarPlayHostRunning()) {
                 if (SystemClock.elapsedRealtime() >= deadline) {
                     Log.w(CarPlayConsts.TAG, "CarPlay stopAndAwait timeout — proceeding")
                     return
