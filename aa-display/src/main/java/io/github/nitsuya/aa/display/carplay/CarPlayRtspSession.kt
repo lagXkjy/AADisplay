@@ -151,6 +151,12 @@ class CarPlayRtspSession(
          * the re-claim must land after the HU finishes the whole restore burst.
          */
         private const val MODES_RESTORE_SETTLE_MS = 2_000L
+        /**
+         * A/B (2025-11, backupCamera 幻影借用): false = 仅屏翻动完全不补重声明
+         * （200 应答照常，只省归还后的主动 POST）。若真车出现 speakers / 方向盘键
+         * 在若干借用周期后变哑 → 翻回 true（2s 尾沿防抖版，实测「好多了」）。
+         */
+        private const val SCREEN_ONLY_FLAP_RECLAIM = false
         /** After the control pump is up, do not hold AAC RTP longer than this for the claim. */
         private const val AAC_CLAIM_FALLBACK_MS = 2_000L
         /** Rate limit for MainAudio-restore audio re-SETUP (source flaps). */
@@ -1145,7 +1151,11 @@ class CarPlayRtspSession(
                             modesRestored.get()?.invoke()
                         }
                     } else {
-                        scheduleRestoredReclaim()
+                        if (SCREEN_ONLY_FLAP_RECLAIM) {
+                            scheduleRestoredReclaim()
+                        } else {
+                            Log.i(CarPlayConsts.TAG, "screen-only restore — skip re-claim (A/B)")
+                        }
                     }
                 },
                 onMainAudioRestored = {
