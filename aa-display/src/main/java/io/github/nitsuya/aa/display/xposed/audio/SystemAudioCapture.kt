@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
 import io.github.nitsuya.aa.display.xposed.CoreManagerService
+import io.github.nitsuya.aa.display.xposed.util.guardWorkerThread
 import io.github.nitsuya.aa.display.xposed.util.log
 import io.github.nitsuya.aa.display.xposed.util.logDebug
 import io.github.nitsuya.aa.display.xposed.util.SafeHandler
@@ -72,6 +73,17 @@ object SystemAudioCapture {
      * to rebuild the stuck tap (~50 KB ≈ 260 ms of stereo PCM @ 48 kHz).
      */
     private const val REMOTE_SUBMIX_DROP_REARM_BYTES = 50L * 1024
+    /**
+     * Consecutive faults in one reader loop (PCM copy / ring write / peak scan) before that
+     * reader gives up. The reader loop runs on a raw thread at audio cadence, so an
+     * unguarded throw there used to be `killProcess` = soft reboot; a deterministically
+     * broken tap would also flood the log forever. Stopping the loop is recoverable: the
+     * watchdog sees `windowWritten <= 0` / a dead media reader thread and force-rearms a
+     * fresh reader + ring (bounded by [READER_DEAD_REARM_MAX]).
+     */
+    private const val RING_FAULT_MAX = 50
+    /** Repeat-fault log cadence: the first fault carries the stack, then every Nth. */
+    private const val RING_FAULT_LOG_EVERY = 20
 
     private val opLock = Any()
     /** FGS / AIDL still wants capture — survives soft reconnect and transient tap death. */
@@ -306,6 +318,10 @@ object SystemAudioCapture {
                     "aad-cp-audio-rearm-retry",
                 ).also {
                     it.isDaemon = true
+                    // K8: rearmIfDesired → enableLocked / disableLocked walks AudioRecord,
+                    // AudioPolicy reflection and mute restore on a raw thread. A throw there
+                    // used to spare nobody: killProcess = soft reboot.
+                    guardWorkerThread(it, "rearm retry after enable failure")
                     it.start()
                 }
             }
@@ -475,6 +491,9 @@ object SystemAudioCapture {
         } else {
             Thread(task, "aad-cp-audio-rearm").also {
                 it.isDaemon = true
+                // K8: this is the no-capture-looper path (tap never came up), i.e. the most
+                // broken state there is — and rearmIfDesired runs there unguarded.
+                guardWorkerThread(it, "rearm without capture looper")
                 it.start()
             }
         }
@@ -527,6 +546,7 @@ object SystemAudioCapture {
                 val buf = ByteArray(AudioTapFormats.MEDIA_READ_BYTES)
                 var written = 0L
                 var firstNonZeroLogged = false
+                var ringFaults = 0
                 while (readerRunning.get() && !Thread.currentThread().isInterrupted) {
                     val n = try {
                         record.read(buf, 0, buf.size)
@@ -542,22 +562,39 @@ object SystemAudioCapture {
                         // clear on re-arm. Floor to whole frames.
                         val len = n - n % 4
                         if (len <= 0) continue
-                        val chunk = if (len == buf.size) buf else buf.copyOf(len)
-                        mediaRing.write(chunk)
-                        written += len
-                        mediaWrittenBytes.addAndGet(len.toLong())
-                        var peak = 0
-                        var i = 0
-                        while (i + 1 < len) {
-                            val s = (chunk[i].toInt() and 0xff) or (chunk[i + 1].toInt() shl 8)
-                            val abs = if (s < 0) -s else s
-                            if (abs > peak) peak = abs
-                            i += 2
-                        }
-                        if (peak > mediaPcmPeak.get()) mediaPcmPeak.set(peak)
-                        if (!firstNonZeroLogged && peak > 0) {
-                            firstNonZeroLogged = true
-                            log(TAG, "media capture first non-zero PCM mode=$mode written=${written}B peak=$peak")
+                        // K7: the copy + ring write + peak scan used to sit outside any try,
+                        // so one throw there = killProcess = soft reboot. A fault now costs
+                        // only this PCM frame; the cap keeps a deterministically broken tap
+                        // from spinning + flooding the log, and once this loop stops the
+                        // watchdog (windowWritten ≤ 0 / dead thread) force-rearms the tap.
+                        try {
+                            val chunk = if (len == buf.size) buf else buf.copyOf(len)
+                            mediaRing.write(chunk)
+                            written += len
+                            mediaWrittenBytes.addAndGet(len.toLong())
+                            var peak = 0
+                            var i = 0
+                            while (i + 1 < len) {
+                                val s = (chunk[i].toInt() and 0xff) or (chunk[i + 1].toInt() shl 8)
+                                val abs = if (s < 0) -s else s
+                                if (abs > peak) peak = abs
+                                i += 2
+                            }
+                            if (peak > mediaPcmPeak.get()) mediaPcmPeak.set(peak)
+                            if (!firstNonZeroLogged && peak > 0) {
+                                firstNonZeroLogged = true
+                                log(TAG, "media capture first non-zero PCM mode=$mode written=${written}B peak=$peak")
+                            }
+                            ringFaults = 0
+                        } catch (e: Throwable) {
+                            val faults = ++ringFaults
+                            if (faults == 1 || faults % RING_FAULT_LOG_EVERY == 0) {
+                                log(TAG, "media capture frame dropped faults=$faults", e)
+                            }
+                            if (faults >= RING_FAULT_MAX) {
+                                log(TAG, "media reader stopping after $faults consecutive faults — watchdog rearm expected")
+                                break
+                            }
                         }
                     } else if (n < 0) {
                         log(TAG, "media AudioRecord.read error=$n — stopping reader")
@@ -568,6 +605,9 @@ object SystemAudioCapture {
             "aad-cp-audio-media",
         ).also {
             it.isDaemon = true
+            // Backstop for anything outside the loop body's own try (thread-priority set,
+            // buffer alloc, loop condition): still no soft reboot.
+            guardWorkerThread(it, "media capture reader")
             it.start()
         }
     }
@@ -579,6 +619,7 @@ object SystemAudioCapture {
                 val buf = ByteArray(AudioTapFormats.SPEECH_READ_BYTES)
                 var written = 0L
                 var firstNonZeroLogged = false
+                var ringFaults = 0
                 while (readerRunning.get() && !Thread.currentThread().isInterrupted) {
                     val n = try {
                         record.read(buf, 0, buf.size)
@@ -590,12 +631,27 @@ object SystemAudioCapture {
                         // mono s16 frame = 2 B — same unaligned-partial-read guard.
                         val len = n - n % 2
                         if (len <= 0) continue
-                        val chunk = if (len == buf.size) buf else buf.copyOf(len)
-                        speechRing.write(chunk)
-                        written += len
-                        if (!firstNonZeroLogged && chunk.any { it != 0.toByte() }) {
-                            firstNonZeroLogged = true
-                            log(TAG, "speech capture first non-zero PCM mode=$speechMode written=${written}B")
+                        // K7: same guard as the media reader. Note the watchdog watches the
+                        // *media* reader only, so giving up here leaves speech silent until
+                        // the next rearm — which rebuilds both readers anyway.
+                        try {
+                            val chunk = if (len == buf.size) buf else buf.copyOf(len)
+                            speechRing.write(chunk)
+                            written += len
+                            if (!firstNonZeroLogged && chunk.any { b -> b != 0.toByte() }) {
+                                firstNonZeroLogged = true
+                                log(TAG, "speech capture first non-zero PCM mode=$speechMode written=${written}B")
+                            }
+                            ringFaults = 0
+                        } catch (e: Throwable) {
+                            val faults = ++ringFaults
+                            if (faults == 1 || faults % RING_FAULT_LOG_EVERY == 0) {
+                                log(TAG, "speech capture frame dropped faults=$faults", e)
+                            }
+                            if (faults >= RING_FAULT_MAX) {
+                                log(TAG, "speech reader stopping after $faults consecutive faults — rearm expected")
+                                break
+                            }
                         }
                     } else if (n < 0) {
                         log(TAG, "speech AudioRecord.read error=$n — stopping reader")
@@ -606,6 +662,7 @@ object SystemAudioCapture {
             "aad-cp-audio-speech",
         ).also {
             it.isDaemon = true
+            guardWorkerThread(it, "speech capture reader")
             it.start()
         }
     }

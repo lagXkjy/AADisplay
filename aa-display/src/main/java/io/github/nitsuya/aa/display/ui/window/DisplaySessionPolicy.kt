@@ -256,8 +256,17 @@ class DisplaySessionPolicy(
         }
 
         override fun onReceive(context: Context, intent: Intent) {
-            intent.action?.let { action ->
-                onReceive(context, action)
+            // K9: broadcast delivery is the framework's own dispatch, not one of our
+            // SafeHandlers, so a throw from here escapes into system_server's main looper
+            // (K-round note: the callees guard most of themselves, but e.g. aaPaneDisplayIds()
+            // / wake-lock paths do not). Swallow instead: the screen path re-asserts itself on
+            // the next SCREEN_ON / monitor tick, which is cheaper than a soft reboot.
+            try {
+                intent.action?.let { action ->
+                    onReceive(context, action)
+                }
+            } catch (e: Throwable) {
+                log(TAG, "interactive monitor receiver failed action=${intent.action}:", e)
             }
         }
 

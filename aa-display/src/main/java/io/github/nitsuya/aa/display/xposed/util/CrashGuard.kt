@@ -23,7 +23,8 @@ import kotlinx.coroutines.CoroutineExceptionHandler
  *    the system_server side (`GlobalScope` shortcuts, split controller scope, policy scopes).
  *
  * Hook callbacks are already isolated by [hookBefore] / [hookAfter]. Raw worker threads
- * (`Thread { }` bodies) are covered by neither — tracked in docs/AUDIT_MINIMAL_CODE.md.
+ * (`Thread { }` bodies) are covered by neither: guard them with [guardWorkerThread] where
+ * the body does not already catch its own faults (docs/AUDIT_MINIMAL_CODE.md §K-C).
  */
 class SafeHandler(looper: Looper) : Handler(looper) {
     override fun dispatchMessage(msg: Message) {
@@ -38,6 +39,22 @@ class SafeHandler(looper: Looper) : Handler(looper) {
 /** Log-and-swallow handler for system_server-side coroutines (see [SafeHandler]). */
 val crashGuard = CoroutineExceptionHandler { _, t ->
     log(CRASH_TAG, "uncaught in module coroutine (swallowed to spare system_server)", t)
+}
+
+/**
+ * Crash guard for a **raw module worker thread**, which [SafeHandler] (posted tasks) and
+ * [crashGuard] (coroutines) both miss: the process-wide default UEH from
+ * `RuntimeInit.commonInit` still runs `killProcess(myPid())` in `system_server`.
+ *
+ * Call before [Thread.start]. It does **not** change what the body does — long-running loops
+ * keep their own per-iteration handling — it only keeps a stray throw from reaching that
+ * default handler. A thread that dies here is normally rebuilt by the module's own watchdog /
+ * rearm path, which is the whole point: a degraded capture beats a soft reboot.
+ */
+fun guardWorkerThread(thread: Thread, what: String): Thread = thread.apply {
+    uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { t, e ->
+        log(CRASH_TAG, "uncaught in ${t.name} [$what] — swallowed to spare system_server", e)
+    }
 }
 
 private const val CRASH_TAG = "AAD_CrashGuard"

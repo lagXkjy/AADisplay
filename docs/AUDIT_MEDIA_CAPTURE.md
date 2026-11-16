@@ -137,7 +137,7 @@
 2. **共享 Host 显示 = 谁武装谁拆**（已代码化）；**画面门面（编码器/attach）也是同一资源** —— M1 修复后也已代码化（`VideoFeedPolicy.ownerKey` + `disarm(reason, ownerKey)`），门面上的跳过日志与 `HostDisplaySession` 同口径。
 3. **`MediaClock` 的四个时钟域例外**（L-B1）未变；任何一路改时间戳前先对齐 KDoc 列表。
 4. **`dormant` 的 mute / playback-capture / RENDER 升级路径**仍是有意保留（split 文档 §3），别在采集审计里当死代码删。
-5. **K7 / K8 仍成立且路径已改名**：现 `xposed/audio/SystemAudioCapture.kt:546`（`mediaRing.write` + 峰值扫描在 `record.read` 的 try 之外）、`:594`（speech 同形），以及 rearm 的裸线程（`:476` `Thread(task, "aad-cp-audio-rearm")`、`:306` `aad-cp-audio-rearm-retry`——`rearmIfDesired`→`disableLocked` 全程无 try） —— 这些在 **system_server** 里抛错 = 软重启。K 轮当时记在 `CarPlayAudioCapture` 名下，`docs/AUDIT_MINIMAL_CODE.md` 的条目宜在最终审计里更新为新文件名。K11（`onCreateSplitDisplay` 半成品控制器）与 I3（`flushUpstream` 300 ms latch 超时）同样仍成立、仍不改。
+5. **K7 / K8（system_server 采集 reader / rearm 裸线程）曾成立 —— 已收口**：两个 reader 的环写 + 峰值扫描 + `copyOf` 已套 try（一次抛错只丢一帧；连续 `RING_FAULT_MAX=50` 次退出循环，之后 watchdog 见 `windowWritten <= 0` / 线程死 → force rearm 重建整个 tap），`aad-cp-audio-*` 四处裸线程加 `guardWorkerThread`（新原语，见 `xposed/util/CrashGuard.kt`）。记录在 `docs/AUDIT_MINIMAL_CODE.md` **§K-C**（条目已按新文件名更新）。**同类的「framework 主动派发进 system_server」入口仍有数处未收**（`PhoneAudioMute.volumeReceiver` 的 `shouldEnforce`/`enforceNow`、`CoreManagerService` 车机权限 rx 及其中的 `BluetoothProfile.ServiceListener`、`CarPlayBootArm` rx、`SplitDisplayController.packageReceiver`），登记在 **§K-D**，判为下一轮的独立一批（一类一个原语，不手写 try）。K11（`onCreateSplitDisplay` 半成品控制器）与 I3（`flushUpstream` 300 ms latch 超时）仍成立、仍不改。
 
 ---
 
@@ -166,6 +166,7 @@
 | B1（安全、可先做） | M2 的 tick 分块 try + GL 线程 UEH + 门面包裹协议 lambda；M3 pumpHandler identity；M4 slot 挪位；A2；D1–D5 | 无 | ✅ 已落地（§9.1） |
 | B2（结构性小改） | M1 门面 ownerKey（与 `HostDisplaySession.stop(ownerKey)` 同形）+ §6.1 取证告警 | 需 AAP+CarPlay 双通道并存切换回归（见 §7 拆链行） | ✅ 已落地（§9.2），待真机顺带确认 |
 | B3（需真机定夺） | M6 尺寸中途变更**同步**、M7 drain 优先级、A1 drop-live 排空、D6 AAP `canRecaptureCodec` 取值、D7 AAP 泵缓冲池 | Audi MIB3 + DiPlay 双测 | 📝 未做；仅 M6 的取证 WARN 已加、D6 的语义已写清 |
+| B4（K 轮尾巴，不依赖真机） | system_server 采集 reader / rearm 裸线程 + 屏状态 Receiver 的崩溃半径（K7 / K8 / K9） | 无（system_server 侧改动，装包后需重启） | ✅ 已落地，见 `AUDIT_MINIMAL_CODE.md` §K-C；同类剩余见 §K-D |
 
 ---
 
@@ -210,6 +211,7 @@
 ### 9.4 验证与真机回归要点
 
 - `./gradlew :aa-display:assembleDebug` / `:aa-display:assembleRelease` 通过；`lintDebug` 仍 **44**（分布不变，本次改动**零新增项**；两条 `PrivateApi` 仍是 `MediaProjectionAcquire` / `PhoneAudioMute` 的既有反射设计项）。
+- **另有 B4 一批**（同批落地，system_server 侧）：`SystemAudioCapture` 两 reader 体内 try + 4 处 `guardWorkerThread` + `DisplaySessionPolicy` 屏 Receiver 整体包 —— 见 `docs/AUDIT_MINIMAL_CODE.md` §K-C（含该侧真机回归要点：正常会话 `AAD_CrashGuard` 应零命中）。
 - 回归清单（在原 §7 基线之上）：
   1. **AAP 正常出画出声**：`video feed=gl-compositor attempt=1`、`AVC encoder … input=surface`、`video feed disarm reason=… owner=aap cbFailures=0`（`cbFailures` 必须为 0；非 0 说明协议 sink/上报曾有抛错被门面兜住）。
   2. **CarPlay 正常出画出声**：同上 `owner=cp`；Audi 会话不得出现 `video feed skip codec recycle` 后画面尺寸错（若出现带 `but encoder runs another size` 的行，就是 M6 现场，记下 HU 型号 + `/info`）。

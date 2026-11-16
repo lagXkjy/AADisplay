@@ -204,11 +204,49 @@ RENDER 升级链路不可达；同时 11ac603 的溢出恢复（force rearm）�
 
 | # | 位置 | 说明 |
 |---|------|------|
-| K7 | `CarPlayAudioCapture` media / speech reader（`Thread { }` 主体） | `record.read` 已 try，但**环写 + 峰值扫描 + `buf.copyOf` 在 try 之外** → 抛错同样 `killProcess`。补 try 属行为面改动，待评估 |
-| K8 | `CarPlayAudioCapture.enableLocked` 失败 rearm 的 `Thread { Thread.sleep… }` | 同上；有 `REARM_MIN_GAP_MS` + `desired` 门，非无限循环 |
-| K9 | `DisplaySessionPolicy.interactiveMonitor.onReceive` | 系统 Receiver 派发不经我们的 Handler；体内 `keepVirtualDisplayAwake` / MIUI 写 / `acquireMonitor` 已各自 try，但仍有裸路径（`aaPaneDisplayIds()` 等）。要收口须包整个 `onReceive` |
+| K7 | `xposed/audio/SystemAudioCapture.kt`（原 `CarPlayAudioCapture`）media / speech reader（`Thread { }` 主体） | `record.read` 已 try，但**环写 + 峰值扫描 + `buf.copyOf` 在 try 之外** → 抛错同样 `killProcess`。**已收口，见 §K-C** |
+| K8 | 同上：`scheduleRearm` 无 capture looper 时的 `aad-cp-audio-rearm`，与 enable 失败的 `aad-cp-audio-rearm-retry` 裸线程 | 同 K7；有 `REARM_MIN_GAP_MS` + `desired` 门，非无限循环。**已收口，见 §K-C** |
+| K9 | `ui/window/DisplaySessionPolicy.kt` 的 `interactiveMonitor.onReceive` | 系统 Receiver 派发不经我们的 Handler；体内 `keepVirtualDisplayAwake` / MIUI 写 / `acquireMonitor` 已各自 try，但仍有裸路径（`aaPaneDisplayIds()` 等）。**已整体收口，见 §K-C**；同类且更大的坑见 §K-D |
 | K10 | `SplitTaskStackListener`（`ITaskStackListener.Stub`） | **不致命**：binder 把 `RuntimeException` 转成「Uncaught exception from API call」回传调用方，不杀进程 ⇒ 未包（仅噪音日志） |
 | K11 | `CoreManagerService.onCreateSplitDisplay` 里 `SplitDisplayController { try…finally }` | `crashGuard` 只吞崩溃，**没有**改变失败语义：`mSplitController` 在 `onConnected` 之前就已赋值，`createVirtualDisplay` 抛错后留下半成品控制器（之后走「软重连」分支可重新 `notifyDisplayAvailable` 自愈，但若 VD 从未建成则无自愈路径）。失败语义修复属下一轮 |
+
+### K-C. B4（2026-11-16，与 M 卷同一批）：K7 / K8 / K9 已落地
+
+| 项 | 改法 | 语义保住的地方 |
+|----|------|----------------|
+| K7 | 两个 reader 的 `if (n > 0)` 体（PCM 拷贝 / 环写 / 峰值扫描 / first-non-zero 日志）套 try：一次抛错只丢**这一帧**，成功后计数清零；连续 `RING_FAULT_MAX=50` 次才退出循环（首个带栈、之后每 `RING_FAULT_LOG_EVERY=20` 次一行） | `record.read` 的 try / break 语义**未动**；退出后 watchdog 靠 `windowWritten <= 0` / reader 线程死 检到并 force rearm（`READER_DEAD_REARM_MAX` 已有封顶）——即「丢一帧 → 修不好就重建 tap」而不是「整机软重启」 |
+| K7 backstop | 两 reader 的**线程本体**（优先级设置、缓冲分配等在 try 外的部分）加 `guardWorkerThread(...)` | 不改循环体，只挡进程级默认 UEH |
+| K8 | `aad-cp-audio-rearm`（无 capture looper 的路径 = tap 从没起来过，最病态）与 `aad-cp-audio-rearm-retry` 加 `guardWorkerThread` | posted 到 `captureHandler` 那条早就是 `SafeHandler`（K2），本次只补裸线程那条 |
+| K9 | `interactiveMonitor.onReceive(context, intent)` 整个套 try + `AAD_CrashGuard` 日志 | 内部 2 参 `onReceive(context, action)` 无其它调用者（已 grep），框架入口是唯一漏斗；屏状态下一个 SCREEN_ON / monitor tick 会自行重申，不值得为它软重启 |
+
+新增原语（一处，供后续复用）：`xposed/util/CrashGuard.kt` 的 **`guardWorkerThread(thread, what)`** —— `SafeHandler`（posted 任务）与 `crashGuard`（协程）都覆盖不到的裸线程；`CrashGuard` KDoc 的覆盖面段已同步，写明「体内已自带 catch 的线程不要重复套」。
+
+**有意不并入的裸线程**（复核过，非遗漏）：
+
+- `xposed/audio/PhoneAudioMute.kt` 的 `aad-cp-audio-mute`：每 tick 已自带 try，**且早已有自有 UEH**（UEH 里还要把 `muteEnforceActive` 复位，通用 helper 不该带这份状态）
+- `ui/aa/split/SplitLaunchRestore.kt` 两处（restore-P/S、restore-wait）与 `SplitDisplayController.kt` 的 `AADisplay-close`：线程体本身已被 `try/catch(Throwable) + finally` 全包裹，外面只剩 `latch.await()` / `Handler.post`（后者由 `SafeHandler` 兜）
+
+净变化：1 个新 helper + 4 处 `guardWorkerThread` + 2 处 reader 体内 try + 1 处 Receiver 整体 try。happy path 行为与既有日志格式不变（新行只在故障路径出现）。`assembleDebug` / `assembleRelease` 通过，`lintDebug` **仍 44**（分布不变，零新增项）。
+
+真机回归（接在上面三条之后）：
+
+4. 正常会话 logcat 过滤 `AAD_CrashGuard` 应**零命中**；若见 `uncaught in aad-cp-audio-media [...]` 或 `media capture frame dropped faults=`，说明以前那里是软重启、现在降级为丢帧 + 可 grep 日志，随后应看到 `watchdog: media reader stalled … force rearm` 把 tap 重建回来。
+
+### K-D. 下一轮候选：**进程内注册、由 framework 主动派发**的回调（K9 只是其中一处）
+
+K 轮收的是「我们自己 post / launch / new Thread」那侧；反过来，**由 framework 调进 system_server 里我们代码**的入口不经过 `SafeHandler`，抛错同样落到进程级默认 UEH。本轮补 K9 时把这类站点全扫了一遍，登记待单独评估（不顺手改）：
+
+| 站点 | 现状 | 备注 |
+|------|------|------|
+| `ui/window/DisplaySessionPolicy.kt` `interactiveMonitor` | ✅ 本轮已整体包 | — |
+| `xposed/audio/PhoneAudioMute.kt` `volumeReceiver`（`VOLUME_CHANGED_ACTION`） | 🟡 `getStreamVolume` / `isStreamMute` 有 `runCatching`，但 `shouldEnforce()` 与 `enforceNow()` **裸**（恰是 OEM 反射最密的一段） | 与 K9 同类，收口 = 包整个 `onReceive` |
+| `xposed/CoreManagerService.kt` `armHeadUnitAccessWatch` rx | 🟡 `setAccess` 自带 try ✓、`abortBroadcast()` 自带 try ✓；但 `device.address` / `ACTION_PAIRING_REQUEST` 分支，以及其中注册的 `BluetoothProfile.ServiceListener.onServiceConnected`，未包 | ServiceListener 那条是**另一个 binder 回调入口**，比 rx 本身更值得看 |
+| `xposed/carplay/CarPlayBootArm.kt` rx | 🟡 `tryArm` 的 `startForegroundService` 有 try ✓；`isCarPlayChannelSelected`（Settings.Global）/ `isBluetoothOn`（BluetoothAdapter）在 try 外 | 低危，但同一类 |
+| `ui/aa/split/SplitDisplayController.kt` `packageReceiver` | 🟡 体内只有 `PmCaches.invalidate*`，未包 | 低危 |
+| binder 回调（`SplitTaskStackListener` 等） | K10 已判：binder 把 RuntimeException 转回调用方，不杀进程 | 仅噪音日志 |
+| `media/host/HostImeChip.kt` rx | **不属本类** —— 跑在 App 进程，抛错只杀自己 | 别按 system_server 口径收 |
+
+下一轮口径建议：**一类一个原语**（如 `SafeReceiver` / `guardReceiver`），而不是每站手写 try——现存站点里多数是「体内部分 try + 体外裸」，手写只会继续漏。
 
 真机回归要点：
 1. 装模块 + 重启，logcat 过滤 `AAD_CrashGuard` —— 正常会话应**零命中**；一旦命中，说明原先会软重启、现在已降级为可观测日志。
