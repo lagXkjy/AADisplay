@@ -30,7 +30,7 @@ import kotlin.concurrent.thread
  * Wire: UDP datagram = 12-byte RTP + ChaCha20-Poly1305 ciphertext+tag + 8-byte LE nonce;
  * AAD = RTP bytes 4..12 (timestamp+SSRC). LPCM samples are big-endian on the wire.
  *
- * Content from system_server [io.github.nitsuya.aa.display.xposed.carplay.CarPlayAudioCapture]
+ * Content from system_server [io.github.nitsuya.aa.display.xposed.audio.SystemAudioCapture]
  * via [CoreApi.pullCarPlayAudio] (media) / [CoreApi.pullCarPlaySpeechAudio] (nav/speech).
  * Rings are exclusive — never feed the same PCM to both. Gaps send silence.
  */

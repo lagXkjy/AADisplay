@@ -46,7 +46,8 @@ AADisplay 是 [Nitsuya/AADisplay](https://github.com/Nitsuya/AADisplay) 的生�
 | `media/host/` | 共享 Host 黑盒：`HostDisplaySession`（GL/VD 编排接口）+ GL 合成 / AVC / chrome / 触控桥（AAP+CarPlay 复用；`HostEncodeConsts`） |
 | `media/pcm/` | App 侧 PCM 拉取环 `AudioPullRing`（对 `CoreApi` pull；真实采集在 `xposed/carplay`） |
 | `carplay/` | 无线 CarPlay Source：协议 / FGS / session 编排 / 状态页绑定（出画经 `media/host`） |
-| `xposed/carplay/` | system_server 侧 CarPlay 能力（`CarPlayAudioCapture` / `CarPlayProcessBoost` / `CarPlayBootArm`；非协议栈） |
+| `xposed/audio/` | system_server 侧中性音频捕获栈，AAP / CarPlay 共享（`SystemAudioCapture` / `PcmRing` / `AudioTapFormats` / `AudioTapPolicy` / `MediaProjectionAcquire` / `PhoneAudioMute`；非协议栈） |
+| `xposed/carplay/` | system_server 侧 CarPlay 专属能力（`CarPlayProcessBoost` / `CarPlayBootArm`；非协议栈） |
 | `util/` | `LastSplitStore`、广播常量、触控改写等 |
 | `model/` | 最近任务等模型 |
 

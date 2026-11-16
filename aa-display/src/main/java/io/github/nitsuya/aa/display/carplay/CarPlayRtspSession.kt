@@ -2136,7 +2136,7 @@ class CarPlayRtspSession(
             accessoryHidUuids.addAll(hidUuids.distinct())
             Log.i(CarPlayConsts.TAG, "accessory /info hidDevices uuids=$accessoryHidUuids")
         }
-        // MIB3: always SETUP 48 kHz AAC-LC stereo — matches CarPlayAudioCapture and
+        // MIB3: always SETUP 48 kHz AAC-LC stereo — matches SystemAudioCapture and
         // avoids 44.1 encode vs 48 kHz PCM (no resampler). Audi advertises 48k.
         val formats = root["audioFormats"] as? List<*>
         var saw48 = false

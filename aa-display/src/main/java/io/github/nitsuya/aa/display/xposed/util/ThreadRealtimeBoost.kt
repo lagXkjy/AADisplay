@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.xposed.carplay
+package io.github.nitsuya.aa.display.xposed.util
 
 import android.os.Handler
 import android.os.HandlerThread

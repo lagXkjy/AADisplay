@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.xposed.carplay
+package io.github.nitsuya.aa.display.xposed.audio
 
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
@@ -13,22 +13,22 @@ import java.lang.reflect.Method
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Phone-side sink mute for the CarPlay capture tap (see [CarPlayAudioCapture]).
+ * Phone-side sink mute for the capture tap (see [SystemAudioCapture]).
  * Owns the saved-volume / mute-flag state so a rearm keeps mute across tap
  * rebuild, and runs the sticky 250ms CSM-style enforce thread + volume
  * receiver.
  *
  * Gates come from the capture owner as lambdas:
  * - [liveGate] — capture armed in a mode that mutes (mediaMode == "playback-capture")
- * - [holdGate] — session still [CarPlayAudioCapture.desired] (keep mute across rearm)
+ * - [holdGate] — session still [SystemAudioCapture.desired] (keep mute across rearm)
  *
- * **Must NOT be driven while holding [CarPlayAudioCapture]'s opLock for the
+ * **Must NOT be driven while holding [SystemAudioCapture]'s opLock for the
  * volume calls**: [AudioManager.setStreamVolume] can dispatch
  * VOLUME_CHANGED_ACTION synchronously; the receiver and enforce thread therefore
  * only snapshot gates and never take the capture opLock (deadlock history:
  * receiver re-entered opLock → mute thread died, phone speaker came back).
  */
-internal class CarPlayPhoneMute(
+internal class PhoneAudioMute(
     private val context: Context,
     private val audioManager: AudioManager,
     private val liveGate: () -> Boolean,

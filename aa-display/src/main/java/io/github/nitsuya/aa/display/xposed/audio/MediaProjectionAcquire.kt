@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.xposed.carplay
+package io.github.nitsuya.aa.display.xposed.audio
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -11,8 +11,8 @@ import io.github.nitsuya.aa.display.xposed.util.log
 import io.github.nitsuya.aa.display.xposed.util.logDebug
 
 /**
- * MediaProjection acquisition ladder for the CarPlay system_server tap
- * (see [CarPlayAudioCapture]). All attempts are stateless reflection; each
+ * MediaProjection acquisition ladder for the system_server capture tap
+ * (see [SystemAudioCapture]). All attempts are stateless reflection; each
  * identity drop is local to the call, so this object is shared safely.
  *
  * **Inside system_server, local**
@@ -25,7 +25,7 @@ import io.github.nitsuya.aa.display.xposed.util.logDebug
  * Fix: construct the service's inner `MediaProjection` directly (same path the
  * Binder method takes after the permission gate), then try OEM/AOSP helpers.
  */
-internal object CarPlayMediaProjectionAcquire {
+internal object MediaProjectionAcquire {
     private const val TAG = "AAD_CarPlayAudioCap"
 
     fun acquire(ctx: Context): MediaProjection? {

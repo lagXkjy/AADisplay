@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
- * AAP PCM audio egress: reuses system_server [CarPlayAudioCapture] rings via
+ * AAP PCM audio egress: reuses system_server [SystemAudioCapture] rings via
  * [CoreApi.pullCarPlayAudio] / [CoreApi.pullCarPlaySpeechAudio], pumps into HU
  * [AudioChannel] sinks. No RTP / ChaCha — protocol is AAP only.
  *

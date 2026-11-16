@@ -32,10 +32,10 @@ import android.provider.Settings
 import android.view.Display
 import android.view.KeyEvent
 import androidx.annotation.RequiresPermission
-import io.github.nitsuya.aa.display.xposed.carplay.CarPlayAudioCapture
+import io.github.nitsuya.aa.display.xposed.audio.SystemAudioCapture
 import io.github.nitsuya.aa.display.xposed.carplay.CarPlayBootArm
 import io.github.nitsuya.aa.display.xposed.carplay.CarPlayProcessBoost
-import io.github.nitsuya.aa.display.xposed.carplay.ThreadRealtimeBoost
+import io.github.nitsuya.aa.display.xposed.util.ThreadRealtimeBoost
 import io.github.nitsuya.aa.display.xposed.hook.PanePresentationGuard
 import io.github.nitsuya.aa.display.xposed.hook.PaneDisplayGroupForce
 import io.github.nitsuya.aa.display.xposed.hook.PhoneHidRedirect
@@ -229,8 +229,8 @@ class CoreManagerService private constructor() : ICoreManager.Stub() {
                 .onFailure { log(TAG, "PaneDisplayGroupForce.ensureResolved failed", it) }
             runCatching { ClusterLyricMirror.start(systemContext) }
                 .onFailure { log(TAG, "ClusterLyricMirror.start failed", it) }
-            runCatching { CarPlayAudioCapture.install(systemContext) }
-                .onFailure { log(TAG, "CarPlayAudioCapture.install failed", it) }
+            runCatching { SystemAudioCapture.install(systemContext) }
+                .onFailure { log(TAG, "SystemAudioCapture.install failed", it) }
             runCatching { CarPlayProcessBoost.install(systemContext) }
                 .onFailure { log(TAG, "CarPlayProcessBoost.install failed", it) }
             runCatching { ThreadRealtimeBoost.install() }
@@ -887,11 +887,11 @@ class CoreManagerService private constructor() : ICoreManager.Stub() {
         // Capture + phone mute follow secondary-egress FGS (CarPlay / AAP), not individual RTSP
         // audio SETUP/TEARDOWN. DiPlay soft-reconnect briefly drops UDP egresses; if we
         // disarmed there, phone speaker came back before the next SETUP remuted.
-        runCatching { CarPlayAudioCapture.setEnabled(live) }
+        runCatching { SystemAudioCapture.setEnabled(live) }
             .onFailure {
                 logDebug(
                     TAG,
-                    "CarPlayAudioCapture setEnabled($live) on session live failed",
+                    "SystemAudioCapture setEnabled($live) on session live failed",
                 )
             }
         logDebug(TAG, "reportCarPlaySessionLive live=$live")
@@ -910,16 +910,16 @@ class CoreManagerService private constructor() : ICoreManager.Stub() {
             logDebug(TAG, "setCarPlayAudioEgressEnabled(false) ignored — session still live")
             return
         }
-        CarPlayAudioCapture.setEnabled(enabled)
+        SystemAudioCapture.setEnabled(enabled)
     }
 
-    override fun pullCarPlayAudio(maxBytes: Int): ByteArray = CarPlayAudioCapture.pull(maxBytes)
+    override fun pullCarPlayAudio(maxBytes: Int): ByteArray = SystemAudioCapture.pull(maxBytes)
 
     override fun pullCarPlaySpeechAudio(maxBytes: Int): ByteArray =
-        CarPlayAudioCapture.pullSpeech(maxBytes)
+        SystemAudioCapture.pullSpeech(maxBytes)
 
     override fun isCarPlaySpeechCaptureReady(): Boolean =
-        CarPlayAudioCapture.isSpeechCaptureReady()
+        SystemAudioCapture.isSpeechCaptureReady()
 
     @Suppress("DEPRECATION")
     override fun setWifiEnabled(enabled: Boolean) {

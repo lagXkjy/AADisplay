@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.xposed.carplay
+package io.github.nitsuya.aa.display.xposed.audio
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -15,9 +15,9 @@ import io.github.nitsuya.aa.display.xposed.util.logDebug
 import java.lang.reflect.Method
 
 /**
- * AudioPolicy / AudioMix reflection tier for the CarPlay system_server tap
- * (see [CarPlayAudioCapture]). Stateless object: the caller passes the
- * [AudioManager] it wants bound, and [CarPlayMediaProjectionAcquire] is used
+ * AudioPolicy / AudioMix reflection tier for the system_server capture tap
+ * (see [SystemAudioCapture]). Stateless object: the caller passes the
+ * [AudioManager] it wants bound, and [MediaProjectionAcquire] is used
  * for projection-backed registration.
  *
  * Samsung/AOSP gates (logcat AS.AudioService):
@@ -25,7 +25,7 @@ import java.lang.reflect.Method
  * - VOICE_* + LOOP_BACK_RENDER → CAPTURE_VOICE_COMMUNICATION_OUTPUT — omitted
  * - LOOP_BACK_RENDER + MediaProjection → allowed via canProjectAudio (preferred)
  */
-internal object CarPlayAudioPolicy {
+internal object AudioTapPolicy {
     private const val TAG = "AAD_CarPlayAudioCap"
 
 
@@ -53,16 +53,16 @@ internal object CarPlayAudioPolicy {
             // (remotesubmix path) — and keep it only if register needs it (don't stop a
             // freshly created proj that became current for a failed attempt while APC lives).
             val proj = sharedProjection
-            val createdProj = if (proj == null) CarPlayMediaProjectionAcquire.acquire(ctx) else null
+            val createdProj = if (proj == null) MediaProjectionAcquire.acquire(ctx) else null
             val useProj = proj ?: createdProj
             // Prefer RENDER so nav leaves the speaker; fall back to LOOP_BACK-only.
             val candidates = ArrayList<Any>(2)
             if (remoteSubmix != null) {
                 buildAudioMix(
                     am = am,
-                    usages = CarPlayAudioFormats.SPEECH_CAPTURE_USAGES,
-                    sampleRate = CarPlayAudioFormats.SPEECH_SAMPLE_RATE,
-                    channelMask = CarPlayAudioFormats.SPEECH_MIX_CHANNEL_MASK,
+                    usages = AudioTapFormats.SPEECH_CAPTURE_USAGES,
+                    sampleRate = AudioTapFormats.SPEECH_SAMPLE_RATE,
+                    channelMask = AudioTapFormats.SPEECH_MIX_CHANNEL_MASK,
                     routeFlags = routeRender or routeLoopBack,
                     deviceSystemType = remoteSubmix,
                     deviceAddress = "0",
@@ -70,9 +70,9 @@ internal object CarPlayAudioPolicy {
             }
             buildAudioMix(
                 am = am,
-                usages = CarPlayAudioFormats.SPEECH_CAPTURE_USAGES,
-                sampleRate = CarPlayAudioFormats.SPEECH_SAMPLE_RATE,
-                channelMask = CarPlayAudioFormats.SPEECH_MIX_CHANNEL_MASK,
+                usages = AudioTapFormats.SPEECH_CAPTURE_USAGES,
+                sampleRate = AudioTapFormats.SPEECH_SAMPLE_RATE,
+                channelMask = AudioTapFormats.SPEECH_MIX_CHANNEL_MASK,
                 routeFlags = routeLoopBack,
                 deviceSystemType = null,
                 deviceAddress = null,
@@ -111,7 +111,7 @@ internal object CarPlayAudioPolicy {
                 unregisterAudioPolicy(am, policy)
                 return null
             }
-            log(TAG, "speech AudioPolicy mix registered usages=${CarPlayAudioFormats.SPEECH_CAPTURE_USAGES.toList()}")
+            log(TAG, "speech AudioPolicy mix registered usages=${AudioTapFormats.SPEECH_CAPTURE_USAGES.toList()}")
             record to policy
         } catch (e: Throwable) {
             logDebug(TAG, "speech AudioPolicy mix unavailable: ${e.message}")
@@ -507,9 +507,9 @@ internal object CarPlayAudioPolicy {
                 recordFormat.encoding,
             ).coerceAtLeast(
                 if (recordFormat.sampleRate >= 40_000) {
-                    CarPlayAudioFormats.MEDIA_READ_BYTES
+                    AudioTapFormats.MEDIA_READ_BYTES
                 } else {
-                    CarPlayAudioFormats.SPEECH_READ_BYTES
+                    AudioTapFormats.SPEECH_READ_BYTES
                 },
             )
             // AudioRecord(AudioAttributes, AudioFormat, int, int) is @SystemApi.

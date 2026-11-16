@@ -9,7 +9,7 @@ import kotlin.concurrent.thread
 /**
  * App-local drop-to-live ring in front of the system_server capture rings.
  *
- * The system side ([io.github.nitsuya.aa.display.xposed.carplay.CarPlayAudioCapture])
+ * The system side ([io.github.nitsuya.aa.display.xposed.audio.SystemAudioCapture])
  * already trims to ≤100 ms of content, but every consumer paces on its own wall
  * clock and pulled via a synchronous Binder round trip on the pacing thread — a
  * busy system_server (1–50 ms) landed directly in the audio cadence.

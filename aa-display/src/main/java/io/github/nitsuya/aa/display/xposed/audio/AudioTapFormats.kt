@@ -1,17 +1,17 @@
-package io.github.nitsuya.aa.display.xposed.carplay
+package io.github.nitsuya.aa.display.xposed.audio
 
 import android.media.AudioAttributes
 import android.media.AudioFormat
 
 /**
- * CarPlay stream formats shared by the capture stack: [CarPlayAudioCapture] (rings,
- * readers), [CarPlayAudioPolicy] (mix build) and the manual AudioRecord fallback.
+ * Stream formats shared by the capture stack (serves both AAP and CarPlay): [SystemAudioCapture] (rings,
+ * readers), [AudioTapPolicy] (mix build) and the manual AudioRecord fallback.
  *
  * DiPlay wire formats:
  * - **media**  — PCM_FORMAT[0x8000] = 48 kHz stereo (SETUP `audioType=media`)
  * - **speech** — PCM_FORMAT[0x10]   = 16 kHz mono   (SETUP `audioType=speech`)
  */
-internal object CarPlayAudioFormats {
+internal object AudioTapFormats {
     /** DiPlay entertainment media: PCM_FORMAT[0x8000] = 48 kHz stereo. */
     const val MEDIA_SAMPLE_RATE = 48_000
     /** AudioRecord / playback-capture use IN masks. */

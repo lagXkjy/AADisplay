@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **system_server 音频捕获栈改名（协议中性化）：** 原来叫 `CarPlayAudioCapture` 的捕获栈（AAP / CarPlay 共用，名字误导）迁至 `xposed/audio/`：`SystemAudioCapture` / `PcmRing` / `AudioTapFormats` / `AudioTapPolicy` / `MediaProjectionAcquire` / `PhoneAudioMute`；`ThreadRealtimeBoost` 一并迁 `xposed/util/`。纯重命名 + import 更新，行为零变化；AIDL 方法名（`pullCarPlayAudio` 等）、TAG、`/data/system/…` 文件契约均未动。system_server 侧变更，装包后需重启生效。
 - **Host 显示会话接口合并：** `media/host/HostDisplaySession` + `DefaultHostDisplaySession` 收敛原 `CarPlayHostRuntime` / `AapDisplayBridge` 重复的 GL·双 VD 编排；协议经接口 `ensureStarted` / `resize` / `attachEncoder` / `stop`，CarPlay 侧 `CarPlayHostBoot`、AAP 侧瘦身 `AapDisplayBridge`（仅编码器→VideoChannel）。行为不变。
 
 ## 2.1 — 同步 AARE v1.5.0 协议栈（AAP）

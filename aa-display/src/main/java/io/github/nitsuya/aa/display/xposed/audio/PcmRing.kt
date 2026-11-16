@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.xposed.carplay
+package io.github.nitsuya.aa.display.xposed.audio
 
 /**
  * Simple SPSC ring for one producer / one Binder consumer
@@ -6,7 +6,7 @@ package io.github.nitsuya.aa.display.xposed.carplay
  * When backlog exceeds [highWatermarkBytes], drop oldest down to [lowWatermarkBytes]
  * on both write and pull so stale PCM is discarded even while Binder is late.
  */
-internal class CarPlayPcmRing(
+internal class PcmRing(
     private val capacity: Int,
     private val highWatermarkBytes: Int,
     private val lowWatermarkBytes: Int,

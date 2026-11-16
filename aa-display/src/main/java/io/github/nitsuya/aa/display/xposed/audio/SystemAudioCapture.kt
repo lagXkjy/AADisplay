@@ -1,4 +1,4 @@
-package io.github.nitsuya.aa.display.xposed.carplay
+package io.github.nitsuya.aa.display.xposed.audio
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * system_server tap that feeds **two exclusive** CarPlay audio streams:
+ * system_server tap that feeds **two exclusive** secondary-egress (AAP / CarPlay) audio streams:
  * - **media** — entertainment (SETUP `audioType=media`, 48 kHz stereo) via [pull]
  * - **speech** — navigation / assistant (SETUP `audioType=speech`, 16 kHz mono) via [pullSpeech]
  *
@@ -29,13 +29,13 @@ import java.util.concurrent.atomic.AtomicLong
  *   This is the scheme that still hears 高德 TTS: those tracks bake
  *   [android.media.AudioAttributes.FLAG_NO_MEDIA_PROJECTION] while using USAGE_MEDIA, so
  *   AudioPolicy RENDER / MediaProjection APC succeed yet exclude them (music OK,
- *   nav silent). The render-arm helper in [CarPlayAudioPolicy] stays unused — do
+ *   nav silent). The render-arm helper in [AudioTapPolicy] stays unused — do
  *   not re-arm RENDER (no deferred / in-place upgrade).
  * - Speech is AudioPolicy [AudioMix] for nav/assistant only when that mix opens;
  *   never a second remotesubmix (echo). Gaode TTS rides the media ring.
  *
  * Mute: remotesubmix → **no** mute (device mute zeros the tap on some OEMs). Mute
- * state is owned by [CarPlayPhoneMute] and released on disarm with restore.
+ * state is owned by [PhoneAudioMute] and released on disarm with restore.
  *
  * Scope: phone→car **playback** (media, nav, ringtone, call downlink). Car mic
  * uplink / full CarPlay telephony protocol is out of scope here.
@@ -46,13 +46,13 @@ import java.util.concurrent.atomic.AtomicLong
  * SETUPs again does not flash the phone speaker. UDP-only egress stop does not disarm.
  *
  * Split map (same package):
- * - [CarPlayAudioFormats] — stream formats / ring sizes / usages
- * - [CarPlayPcmRing] — SPSC ring with drop-to-live watermarks
- * - [CarPlayPhoneMute] — phone sink mute state + sticky enforce thread
- * - [CarPlayAudioPolicy] — AudioMix / AudioPolicy reflection (speech arm; render arm unused)
- * - [CarPlayMediaProjectionAcquire] — MediaProjection acquisition ladder (speech register)
+ * - [AudioTapFormats] — stream formats / ring sizes / usages
+ * - [PcmRing] — SPSC ring with drop-to-live watermarks
+ * - [PhoneAudioMute] — phone sink mute state + sticky enforce thread
+ * - [AudioTapPolicy] — AudioMix / AudioPolicy reflection (speech arm; render arm unused)
+ * - [MediaProjectionAcquire] — MediaProjection acquisition ladder (speech register)
  */
-object CarPlayAudioCapture {
+object SystemAudioCapture {
     private const val TAG = "AAD_CarPlayAudioCap"
 
     /** AADisplay app process — the only legitimate consumer of this tap. */
@@ -84,22 +84,22 @@ object CarPlayAudioCapture {
     /** Reason of the in-flight [rearmIfDesired] (null on first cold [enableLocked]). */
     @Volatile private var lastRearmReason: String? = null
 
-    private val mediaRing = CarPlayPcmRing(
-        CarPlayAudioFormats.MEDIA_RING_BYTES,
-        CarPlayAudioFormats.MEDIA_HIGH_WATERMARK_BYTES,
-        CarPlayAudioFormats.MEDIA_LOW_WATERMARK_BYTES,
+    private val mediaRing = PcmRing(
+        AudioTapFormats.MEDIA_RING_BYTES,
+        AudioTapFormats.MEDIA_HIGH_WATERMARK_BYTES,
+        AudioTapFormats.MEDIA_LOW_WATERMARK_BYTES,
     )
-    private val speechRing = CarPlayPcmRing(
-        CarPlayAudioFormats.SPEECH_RING_BYTES,
-        CarPlayAudioFormats.SPEECH_HIGH_WATERMARK_BYTES,
-        CarPlayAudioFormats.SPEECH_LOW_WATERMARK_BYTES,
+    private val speechRing = PcmRing(
+        AudioTapFormats.SPEECH_RING_BYTES,
+        AudioTapFormats.SPEECH_HIGH_WATERMARK_BYTES,
+        AudioTapFormats.SPEECH_LOW_WATERMARK_BYTES,
     )
 
     private var appContext: Context? = null
     private var audioManager: AudioManager? = null
     /** Phone sink mute engine (stream / device index / enforce thread / volume receiver). */
     @SuppressLint("StaticFieldLeak")
-    private var mute: CarPlayPhoneMute? = null
+    private var mute: PhoneAudioMute? = null
     private var mediaRecord: AudioRecord? = null
     private var speechRecord: AudioRecord? = null
     private var audioPolicy: Any? = null
@@ -135,7 +135,7 @@ object CarPlayAudioCapture {
             val am = context.getSystemService(AudioManager::class.java)
             audioManager = am
             // Gate lambdas close over capture state; the engine itself never takes opLock.
-            mute = CarPlayPhoneMute(
+            mute = PhoneAudioMute(
                 context = ctx,
                 audioManager = am,
                 liveGate = { armed.get() && mediaMode == "playback-capture" },
@@ -235,8 +235,8 @@ object CarPlayAudioCapture {
             // capturing normal music — car heard media, never nav. Remotesubmix taps the
             // speaker mix and still includes those tracks. Never upgrade away.
             mediaRec = openRemoteSubmixRecord(
-                CarPlayAudioFormats.MEDIA_SAMPLE_RATE,
-                CarPlayAudioFormats.MEDIA_CHANNEL_MASK,
+                AudioTapFormats.MEDIA_SAMPLE_RATE,
+                AudioTapFormats.MEDIA_CHANNEL_MASK,
             )
             mMode = "remote-submix"
             // Optional speech tap for true NAVIGATION/ASSISTANT usages only. Do not open
@@ -269,8 +269,8 @@ object CarPlayAudioCapture {
 
             log(
                 TAG,
-                "armed: media=$mMode speech=$sMode usagesMedia=${CarPlayAudioFormats.MEDIA_CAPTURE_USAGES.toList()} " +
-                    "usagesSpeech=${CarPlayAudioFormats.SPEECH_CAPTURE_USAGES.toList()} phoneMuted=${mute?.phoneMuted == true} " +
+                "armed: media=$mMode speech=$sMode usagesMedia=${AudioTapFormats.MEDIA_CAPTURE_USAGES.toList()} " +
+                    "usagesSpeech=${AudioTapFormats.SPEECH_CAPTURE_USAGES.toList()} phoneMuted=${mute?.phoneMuted == true} " +
                     "speakerDeviceMuted=${mute?.speakerDeviceMuted == true} (vols=${mute?.savedVolumes?.toList()})",
             )
             // Stuck-tap recovery is force rearm only (no upgrade path exists).
@@ -279,7 +279,7 @@ object CarPlayAudioCapture {
             log(TAG, "enable failed — staying idle", e)
             runCatching { mediaRec?.release() }
             runCatching { speechRec?.release() }
-            CarPlayAudioPolicy.unregisterAudioPolicy(am, policy)
+            AudioTapPolicy.unregisterAudioPolicy(am, policy)
             threads.quitSafely()
             mediaRecord = null
             speechRecord = null
@@ -360,14 +360,14 @@ object CarPlayAudioCapture {
         if (rec.state != AudioRecord.STATE_INITIALIZED) {
             log(TAG, "speech AudioRecord not initialized (mode=$sMode) — speech silence")
             runCatching { rec.release() }
-            CarPlayAudioPolicy.unregisterAudioPolicy(am, policy)
+            AudioTapPolicy.unregisterAudioPolicy(am, policy)
             return Triple(null, null, "none")
         }
         rec.startRecording()
         if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
             log(TAG, "speech AudioRecord failed to start (mode=$sMode) — speech silence")
             runCatching { rec.release() }
-            CarPlayAudioPolicy.unregisterAudioPolicy(am, policy)
+            AudioTapPolicy.unregisterAudioPolicy(am, policy)
             return Triple(null, null, "none")
         }
         return Triple(rec, policy, sMode)
@@ -426,7 +426,7 @@ object CarPlayAudioCapture {
             logDebug(TAG, "speech AudioRecord.release failed: ${e.message}")
         }
         speechRecord = null
-        CarPlayAudioPolicy.unregisterAudioPolicy(audioManager, audioPolicy)
+        AudioTapPolicy.unregisterAudioPolicy(audioManager, audioPolicy)
         audioPolicy = null
         captureHandler?.removeCallbacksAndMessages(null)
         captureThread?.quitSafely()
@@ -524,7 +524,7 @@ object CarPlayAudioCapture {
                 // Realtime audio path: a reader starved by system_server load leaves the
                 // capture ring to drain, and the car hears it as a short silence.
                 Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
-                val buf = ByteArray(CarPlayAudioFormats.MEDIA_READ_BYTES)
+                val buf = ByteArray(AudioTapFormats.MEDIA_READ_BYTES)
                 var written = 0L
                 var firstNonZeroLogged = false
                 while (readerRunning.get() && !Thread.currentThread().isInterrupted) {
@@ -576,7 +576,7 @@ object CarPlayAudioCapture {
         speechReaderThread = Thread(
             {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
-                val buf = ByteArray(CarPlayAudioFormats.SPEECH_READ_BYTES)
+                val buf = ByteArray(AudioTapFormats.SPEECH_READ_BYTES)
                 var written = 0L
                 var firstNonZeroLogged = false
                 while (readerRunning.get() && !Thread.currentThread().isInterrupted) {
@@ -630,9 +630,9 @@ object CarPlayAudioCapture {
                 AudioFormat.ENCODING_PCM_16BIT,
             ).coerceAtLeast(
                 if (sampleRate >= 40_000) {
-                    CarPlayAudioFormats.MEDIA_READ_BYTES
+                    AudioTapFormats.MEDIA_READ_BYTES
                 } else {
-                    CarPlayAudioFormats.SPEECH_READ_BYTES
+                    AudioTapFormats.SPEECH_READ_BYTES
                 },
             )
             AudioRecord(
@@ -654,7 +654,7 @@ object CarPlayAudioCapture {
     private fun openSpeechRecord(ctx: Context): Triple<AudioRecord?, Any?, String> {
         // Media is remotesubmix (no MediaProjection) — openSpeechMix creates a
         // register-only projection for the speech policy and stops it after register.
-        CarPlayAudioPolicy.openSpeechMix(ctx, audioManager, null)?.let { (rec, policy) ->
+        AudioTapPolicy.openSpeechMix(ctx, audioManager, null)?.let { (rec, policy) ->
             return Triple(rec, policy, "audio-policy-mix")
         }
         // Do not open a second REMOTE_SUBMIX for speech: it captures the same mix as media
