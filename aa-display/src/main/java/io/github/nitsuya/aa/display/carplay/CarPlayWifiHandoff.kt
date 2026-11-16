@@ -382,47 +382,6 @@ class CarPlayWifiHandoff(context: Context) {
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun armAssociationListen(ssid: String) {
-        if (callbackRef.get() != null && !callbackIsSpecifier.get()) {
-            holding.set(true)
-            return
-        }
-        val request = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .build()
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                if (!networkMatches(ssid, network)) return
-                Log.i(CarPlayConsts.TAG, "WiFi handoff listen ssid=$ssid")
-                holding.set(true)
-                bindNetwork(ssid, network)
-                fireReady()
-            }
-
-            override fun onLost(network: Network) {
-                val current = boundNetwork.get()
-                if (current != null && current !== network) return
-                Log.w(CarPlayConsts.TAG, "WiFi handoff lost ssid=$ssid — schedule rejoin")
-                holding.set(false)
-                if (boundNetwork.compareAndSet(network, null)) {
-                    CarPlayAccessoryNet.clear()
-                }
-                boundSsid.compareAndSet(ssid, null)
-                scheduleRejoin(ssid, rejoinGeneration.get())
-            }
-        }
-        callbackRef.set(cb)
-        callbackIsSpecifier.set(false)
-        holding.set(true)
-        try {
-            cm.registerNetworkCallback(request, cb)
-        } catch (e: Throwable) {
-            Log.w(CarPlayConsts.TAG, "WiFi listen callback failed", e)
-            callbackRef.compareAndSet(cb, null)
-            holding.set(false)
-        }
-    }
 
     @Suppress("DEPRECATION")
     private fun ensureWifiRadio() {
@@ -712,21 +671,7 @@ class CarPlayWifiHandoff(context: Context) {
         return true
     }
 
-    @SuppressLint("MissingPermission")
-    private fun networkMatches(ssid: String, network: Network): Boolean {
-        val caps = try {
-            cm.getNetworkCapabilities(network)
-        } catch (_: Throwable) {
-            null
-        } ?: return false
-        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return false
-        val seen = readSsid(caps)
-        if (seen != null) return seen.equals(ssid, ignoreCase = true)
-        val target = channelToMhz(cachedChannel.get())
-        val freq = readFrequency(caps)
-        if (target != null && freq > 0) return freq == target
-        return soleWifiNetwork() === network
-    }
+
 
     private fun isBoundTo(ssid: String): Boolean {
         val bound = boundSsid.get() ?: return false

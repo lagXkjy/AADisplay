@@ -117,9 +117,6 @@ object CarPlayNowPlaying {
     /** True after [start] and before [stop]. */
     fun isStarted(): Boolean = active.get()
 
-    /** True when [candidate] is the currently bound NowPlaying transport. */
-    fun isBoundTo(candidate: NowPlayingEgress?): Boolean =
-        candidate != null && egress === candidate
 
     /**
      * Arm the Store observer + elapsed tick. Safe from any thread; idempotent.

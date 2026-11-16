@@ -1,6 +1,7 @@
 package io.github.nitsuya.aa.display.media.pcm
 
 import io.github.nitsuya.aa.display.CoreApi
+import io.github.nitsuya.aa.display.xposed.audio.AudioTapFormats
 
 /**
  * 底层 PCM 采集的两路内容，与 system_server 采集环一一对应。
@@ -39,7 +40,6 @@ class PcmLatency(val capacityMs: Int, val highMs: Int, val lowMs: Int) {
  * 取用方**不要**再自己 new [AudioPullRing] 或调 `CoreApi.pullCarPlay*Audio`。
  */
 class PcmStream internal constructor(
-    val kind: PcmKind,
     val label: String,
     val sampleRate: Int,
     val channels: Int,
@@ -91,28 +91,21 @@ class PcmStream internal constructor(
      */
     fun drainUpstream(maxBytes: Int): ByteArray = rawPull(maxBytes)
 
-    /** 一行取证串（可直接拼进 egress 周期日志）。 */
-    fun diagnostics(): String =
-        "avail=${availableBytes}B ringDrop=${droppedBytes}B slowPulls=$slowPulls maxPullMs=${maxPullMs}ms"
 }
 
 /**
  * 由 [io.github.nitsuya.aa.display.media.EgressMediaSource.openPcm] 调用：把
- * [AudioPullRing] + `CoreApi` pull + 采样率魔数收在一处。
+ * [AudioPullRing] + `CoreApi` pull + 采样率/声道与 [PcmKind] 的配对收在一处。
  */
 object PcmStreams {
     /**
-     * 线格式（镜像 system 侧 `xposed/audio/AudioTapFormats` 的 DiPlay wire format）。
-     * 改这里必须同步采集侧与协议 SETUP，否则 SETUP 与实际环内容不一致 → 车机静音。
+     * 线格式单一真源：[io.github.nitsuya.aa.display.xposed.audio.AudioTapFormats]（采集侧）。
+     * 门面不再自带一份数字——以前两边各写 48000/16000，改一边就使 SETUP 与实际环内容
+     * 不一致（车机静音）。这里只把采样率/声道与 [PcmKind] 配对。
      */
-    private const val MEDIA_SAMPLE_RATE = 48_000
-    private const val MEDIA_CHANNELS = 2
-    private const val SPEECH_SAMPLE_RATE = 16_000
-    private const val SPEECH_CHANNELS = 1
-
     fun open(kind: PcmKind, label: String, latency: PcmLatency = PcmLatency.TIGHT): PcmStream {
-        val rate = if (kind == PcmKind.MEDIA) MEDIA_SAMPLE_RATE else SPEECH_SAMPLE_RATE
-        val channels = if (kind == PcmKind.MEDIA) MEDIA_CHANNELS else SPEECH_CHANNELS
+        val rate = if (kind == PcmKind.MEDIA) AudioTapFormats.MEDIA_SAMPLE_RATE else AudioTapFormats.SPEECH_SAMPLE_RATE
+        val channels = if (kind == PcmKind.MEDIA) AudioTapFormats.MEDIA_CHANNELS else AudioTapFormats.SPEECH_CHANNELS
         val bytesPerMs = (rate.toLong() * channels * 2 / 1000L).toInt()
         // AIDL 方法名冻结（pullCarPlay* 历史上服务 CarPlay，现 AAP / CarPlay 共用）。
         val pull = { max: Int ->
@@ -125,6 +118,6 @@ object PcmStreams {
             lowWatermarkBytes = bytesPerMs * latency.lowMs,
             pull = pull,
         )
-        return PcmStream(kind, label, rate, channels, ring, pull)
+        return PcmStream(label, rate, channels, ring, pull)
     }
 }

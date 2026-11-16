@@ -63,7 +63,7 @@ object HostRecentsOverlay {
     private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2A2A2A.toInt() }
     private val addPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF37474F.toInt() }
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x66FFFFFF.toInt()
+        color = 0x66FFFFFF
         style = Paint.Style.STROKE
     }
     private val closeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC424242.toInt() }

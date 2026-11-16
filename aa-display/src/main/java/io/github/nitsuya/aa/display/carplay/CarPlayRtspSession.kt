@@ -29,6 +29,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.ArrayDeque
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
@@ -433,7 +434,7 @@ class CarPlayRtspSession(
                 val savedAccessory = identityStore.loadAccessory()
                 // Primary: our pair-setup → pair-verify (unchanged).
                 // Hardening only: HTTP 403 → reconnect + verify with persisted controller.
-                var identity: AirPlayPairing.Identity? = null
+                var identity: AirPlayPairing.Identity?
                 try {
                     val pairing = AirPlayPairing(
                         controllerId = controller.pairingId,
@@ -446,9 +447,9 @@ class CarPlayRtspSession(
                     if (identity != null) {
                         Log.i(
                             CarPlayConsts.TAG,
-                            "AirPlay pair-setup success transient=${setup?.transient} " +
+                            "AirPlay pair-setup success transient=${setup.transient} " +
                                 "accessoryId=${identity.accessoryId} " +
-                                "sessionKey=${setup?.sessionKey?.size ?: 0}B",
+                                "sessionKey=${setup.sessionKey.size ?: 0}B",
                         )
                     } else {
                         Log.e(CarPlayConsts.TAG, "AirPlay pair-setup failed")
@@ -469,10 +470,6 @@ class CarPlayRtspSession(
                     identity = identityStore.toPairingIdentity(controller, savedAccessory)
                 }
                 val pairedIdentity = identity
-                if (pairedIdentity == null) {
-                    Log.e(CarPlayConsts.TAG, "AirPlay pairing identity missing")
-                    return@thread
-                }
                 val verify = AirPlayPairVerify { path, body, ct -> postPairing(path, body, ct) }
                     .run(pairedIdentity)
                 if (verify == null) {
@@ -713,7 +710,7 @@ class CarPlayRtspSession(
         crypto: ControlChannelCrypto,
         input: BufferedInputStream,
         out: BufferedOutputStream,
-        socket: java.net.Socket,
+        socket: Socket,
         huProfile: CarPlayHuProfile = CarPlayProfileRegistry.defaultHu(),
         sourceIdentity: CarPlaySourceIdentity = CarPlayProfileRegistry.defaultSource(),
         phoneMac: String? = null,
@@ -811,7 +808,7 @@ class CarPlayRtspSession(
                 if (dialGen != dialEpoch.get()) return null
                 val raw = try {
                     crypto.readMessage(input)
-                } catch (_: java.net.SocketTimeoutException) {
+                } catch (_: SocketTimeoutException) {
                     continue
                 } ?: return null
                 val msg = RtspMessage.parse(raw) ?: continue
@@ -914,7 +911,7 @@ class CarPlayRtspSession(
                             CarPlayConsts.TAG,
                             "control iAP ← ${msg.firstLine} body=${msg.body.size}B",
                         )
-                    } catch (_: java.net.SocketTimeoutException) {
+                    } catch (_: SocketTimeoutException) {
                         // keep polling
                     } catch (e: Throwable) {
                         Log.w(CarPlayConsts.TAG, "control poll during Wi-Fi iAP2 failed", e)
@@ -1672,7 +1669,7 @@ class CarPlayRtspSession(
             }
             val raw = try {
                 crypto.readMessage(input)
-            } catch (_: java.net.SocketTimeoutException) {
+            } catch (_: SocketTimeoutException) {
                 continue
             } catch (e: Throwable) {
                 Log.w(CarPlayConsts.TAG, "encrypted control read ended", e)
@@ -2005,7 +2002,9 @@ class CarPlayRtspSession(
     }
 
     /**
-     * Prefer screen dataPort (type 110) when armed; else RTSP interleaved RTP (loopback).
+     * Prefer screen dataPort (type 110) when armed; else RTSP interleaved RTP (the inbound
+     * `_carplay-ctrl` server path: CarPlay Simulator / diplay SETUP with
+     * `Transport: interleaved` — live for the Mac test workflow, not dead code).
      * @return packets / frames written (0 if not streaming).
      */
     fun sendVideoAccessUnit(

@@ -211,7 +211,6 @@ class HostVideoEncoder(
      * timestamps are component-assigned; DiPlay's pacer self-heals any offset.
      */
     fun encodeCanvas(draw: (Canvas) -> Unit) {
-        val encoder = codec ?: return
         if (!running.get()) return
         val surface = inputSurface ?: return
         try {
@@ -241,7 +240,6 @@ class HostVideoEncoder(
      * converter thread; drops the frame when the converter is behind.
      */
     fun encodeBitmap(bitmap: Bitmap) {
-        val encoder = codec ?: return
         if (!running.get() || bitmap.isRecycled) return
         if (inputSurface != null) {
             // Surface mode ignores bitmap feeds.
@@ -261,7 +259,7 @@ class HostVideoEncoder(
         converterBusy = true
         try {
             bitmap.getPixels(argbSlots[slot], 0, width, 0, 0, width, height)
-        } catch (e: Throwable) {
+        } catch (_: Throwable) {
             converterBusy = false
             if (scaled !== bitmap) scaled.recycle()
             return
@@ -464,13 +462,13 @@ class HostVideoEncoder(
     }
 
     /** CSM ScreenH264Encoder.bitrateFor — floor 8 Mbps, soft cap w×h×3.6. */
-    private fun bitrateFor(fps: Int): Int {
+    private fun bitrateFor(): Int {
         val soft = ((width.toLong() * height.toLong() * 360L) / 100L).toInt()
         return soft.coerceIn(8_000_000, 30_000_000)
     }
 
     /** CSM-derived bitrate for the current size/rate — the adaptive ceiling. */
-    fun baseBitrate(): Int = bitrateFor(fps.coerceIn(1, 120))
+    fun baseBitrate(): Int = bitrateFor()
 
     /**
      * Live bitrate change via [MediaCodec.setParameters] (no codec recycle, no
@@ -491,7 +489,7 @@ class HostVideoEncoder(
 
     private fun applyCommonVideoKeys(format: MediaFormat, fps: Int) {
         val rate = fps.coerceIn(1, 120)
-        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrateFor(rate))
+        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrateFor())
         format.setInteger(MediaFormat.KEY_FRAME_RATE, rate)
         // CSM Audi.11: High + real IDRs (i-frame-interval=1). High + intra-refresh
         // (I_FRAME_INTERVAL=-1) produced tiny non-IDR "keyframes" Audi never showed.
@@ -500,7 +498,7 @@ class HostVideoEncoder(
         Log.i(
             HostEncodeConsts.TAG,
             "AVC gop=${HostEncodeConsts.I_FRAME_INTERVAL_SEC}s profile=High " +
-                "bitrate=${bitrateFor(rate)}",
+                "bitrate=${bitrateFor()}",
         )
         format.setInteger(MediaFormat.KEY_CAPTURE_RATE, rate)
         format.setInteger(MediaFormat.KEY_OPERATING_RATE, rate)

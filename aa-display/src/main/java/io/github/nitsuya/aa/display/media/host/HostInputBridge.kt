@@ -1,9 +1,11 @@
 package io.github.nitsuya.aa.display.media.host
 
+import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.InputDevice
 import android.view.MotionEvent
 import io.github.nitsuya.aa.display.CoreApi
 import io.github.nitsuya.aa.display.ui.aa.split.SplitPane
@@ -284,9 +286,9 @@ object HostInputBridge {
         return xNorm * w - seamX
     }
 
-    private val imeChipBounds = android.graphics.RectF()
+    private val imeChipBounds = RectF()
 
-    private fun imeChipRect(): android.graphics.RectF? {
+    private fun imeChipRect(): RectF? {
         if (HostRecentsOverlay.isVisible() || HostAppPickerOverlay.isVisible()) return null
         if (!SplitPane.isValid(HostImeChip.pane)) return null
         val ok = HostChromePainter.layoutHideImeChip(
@@ -872,7 +874,7 @@ object HostInputBridge {
         }
 
         var outMasked = maskedIn
-        var outIndex = 0
+        var outIndex: Int
         when (maskedIn) {
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
                 val srcIndex = event.actionIndex.coerceIn(0, event.pointerCount - 1)
@@ -988,7 +990,7 @@ internal fun buildMultiPointerEvent(
         1f, 1f, // xPrecision, yPrecision
         0, // deviceId
         0, // edgeFlags
-        android.view.InputDevice.SOURCE_TOUCHSCREEN,
+        InputDevice.SOURCE_TOUCHSCREEN,
         0, // flags
     )
 }

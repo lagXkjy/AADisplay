@@ -259,7 +259,7 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
             HostInputBridge.shellHeightPx = contentH
             HostInputBridge.densityDpi = dpi
             val snap = loadSnapshot(app)
-            val bootRatio = resolveBootRatio(app, snap)
+            val bootRatio = resolveBootRatio(snap)
             HostInputBridge.primaryRatio = bootRatio
             val fs = snap?.fullscreenPane?.takeIf { SplitPane.isFullscreenPane(it) }
                 ?: SplitPane.FULLSCREEN_NONE
@@ -337,7 +337,7 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
             LastSplitStore.load(app.contentResolver)
         }.getOrNull()
 
-    private fun resolveBootRatio(app: Context, snap: LastSplitStore.Snapshot?): Float {
+    private fun resolveBootRatio(snap: LastSplitStore.Snapshot?): Float {
         val live = runCatching { CoreApi.splitRatio }.getOrNull()?.takeIf { it > 0f }
         if (live != null) return SplitPane.clampRatio(live)
         val fromSnap = snap?.primaryRatio?.takeIf { it > 0f }

@@ -10,6 +10,10 @@ import android.media.AudioFormat
  * DiPlay wire formats:
  * - **media**  — PCM_FORMAT[0x8000] = 48 kHz stereo (SETUP `audioType=media`)
  * - **speech** — PCM_FORMAT[0x10]   = 16 kHz mono   (SETUP `audioType=speech`)
+ *
+ * 这是全仓 **PCM 线格式的唯一真源**：App 侧媒体门面
+ * ([io.github.nitsuya.aa.display.media.pcm.PcmStreams]) 也从这里取采样率/声道，不再另写一份，
+ * 所以协议 SETUP 的声明不可能与采集环实际内容漂移（漂移 = 车机静音）。
  */
 internal object AudioTapFormats {
     /** DiPlay entertainment media: PCM_FORMAT[0x8000] = 48 kHz stereo. */
@@ -22,8 +26,15 @@ internal object AudioTapFormats {
     const val SPEECH_SAMPLE_RATE = 16_000
     const val SPEECH_MIX_CHANNEL_MASK = AudioFormat.CHANNEL_OUT_MONO
 
-    val MEDIA_BYTES_PER_MS: Int = MEDIA_SAMPLE_RATE * 2 /* ch */ * 2 /* s16 */ / 1000
-    val SPEECH_BYTES_PER_MS: Int = SPEECH_SAMPLE_RATE * 1 /* ch */ * 2 /* s16 */ / 1000
+    /**
+     * s16 声道数。上面的 channel mask 必须与这里的计数一致：环容量/水位、协议包长、
+     * SETUP 声明全部只读这两个数。
+     */
+    const val MEDIA_CHANNELS = 2
+    const val SPEECH_CHANNELS = 1
+
+    val MEDIA_BYTES_PER_MS: Int = MEDIA_SAMPLE_RATE * MEDIA_CHANNELS * 2 /* s16 */ / 1000
+    val SPEECH_BYTES_PER_MS: Int = SPEECH_SAMPLE_RATE * SPEECH_CHANNELS * 2 /* s16 */ / 1000
 
     /**
      * Hard cap ~200ms @ 48 kHz stereo s16. Prefer a short skip over lip-lag; a taller

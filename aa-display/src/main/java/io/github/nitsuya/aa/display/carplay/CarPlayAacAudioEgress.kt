@@ -57,7 +57,6 @@ class CarPlayAacAudioEgress(
         "cp-aac",
         PcmLatency.LOOSE,
     )
-    private val bytesPerMs = pcm.bytesPerMs
     /** One encoded silence frame reused when hold budget is exhausted. */
     @Volatile private var silenceAu: ByteArray? = null
     private val auQueue = ArrayBlockingQueue<ByteArray>(MAX_QUEUED_AUS)
@@ -71,6 +70,16 @@ class CarPlayAacAudioEgress(
     /** @return false when TX is already running. */
     fun start(): Boolean {
         if (!running.compareAndSet(false, true)) return false
+        // 无重采样器：门面 PCM 直接进配在协商速率上的 AAC 编码器，协商率 ≠ 采集率会从
+        // 第一帧起跑调 / 时长错位（RtspSession 现强制 48 kHz；建流时核对，重采样接入前不静默错位）。
+        if (sampleRate != pcm.sampleRate || CHANNELS != pcm.channels) {
+            Log.e(
+                CarPlayConsts.TAG,
+                "CarPlay AAC wire mismatch: SETUP $sampleRate Hz/$CHANNELS ch (format=0x" +
+                    "${formatBit.toString(16)}) but the facade serves ${pcm.sampleRate} Hz/" +
+                    "${pcm.channels} ch — no resampler, media audio will be off-pitch",
+            )
+        }
         try {
             CoreApi.setCarPlayAudioEgressEnabled(true)
         } catch (e: Throwable) {
@@ -213,7 +222,7 @@ class CarPlayAacAudioEgress(
         // CSM increments before first seal → first nonce counter = 1.
         var nonceCounter = 1L
         var packets = 0
-        val ssrc = 0
+
         val frameNs = SAMPLES_PER_FRAME * 1_000_000_000L / sampleRate
         var nextSendAt = System.nanoTime()
         // One step of exactly 1024 samples per sent AU. Deriving this from

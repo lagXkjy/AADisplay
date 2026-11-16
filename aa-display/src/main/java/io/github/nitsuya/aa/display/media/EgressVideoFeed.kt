@@ -134,13 +134,13 @@ class EgressVideoFeed {
         this.rateReport = policy.onRateReport
         this.armed = true
         if (Looper.myLooper() == main.looper) {
-            armMain(sink, width, height, fps, forceFreshSurface)
+            armMain(width, height, fps, forceFreshSurface)
             return isGlFeeding()
         }
         val done = CountDownLatch(1)
         main.post {
             try {
-                armMain(sink, width, height, fps, forceFreshSurface)
+                armMain(width, height, fps, forceFreshSurface)
             } finally {
                 done.countDown()
             }
@@ -185,8 +185,6 @@ class EgressVideoFeed {
 
     /** GL 是否因内容慢（如抖音 25 Hz）自削 tick——不是链路故障，别当降帧判据。 */
     fun contentLimited(): Boolean = session.isContentLimited()
-
-    fun feedMode(): String = feedMode
 
     /**
      * 协议决定降 / 升供给帧率后调这里：GL pump 立即软削（不回收 codec），
@@ -246,7 +244,6 @@ class EgressVideoFeed {
     }
 
     private fun armMain(
-        sink: AvcSink,
         width: Int,
         height: Int,
         fps: Int,

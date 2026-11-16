@@ -214,3 +214,21 @@ RENDER 升级链路不可达；同时 11ac603 的溢出恢复（force rearm）�
 1. 装模块 + 重启，logcat 过滤 `AAD_CrashGuard` —— 正常会话应**零命中**；一旦命中，说明原先会软重启、现在已降级为可观测日志。
 2. CarPlay 通道下把本 App force-stop：开机 arm 至多重试 4 次（2/4/8/16s）后静默，等 BT ON / 解锁 / 重装才再试（不再 2s 一次刷 system_server）。
 3. 分屏 / 触控 / IME / Recent / 仪表歌词等原有路径行为不变（Handler 只多一层 try，消息与 token 语义未改）。
+
+## L. 2026-11 轮：出画 / 出音编码链复核（门面 + AAP + CarPlay，✅ 已落地）
+
+方法：沿「双 VD → GLES → MediaCodec → AvcSink」与「system tap → PcmRing → AudioPullRing → 三套泵」两条链逐类通读，找**契约漂移**与**只写状态**，而非新增抽象。
+
+| # | 位置 | 内容 | 状态 |
+|---|------|------|------|
+| L1 | `xposed/audio/AudioTapFormats` + `media/pcm/PcmStreams` + `carplay/CarPlayAudioEgress.Profile` | **PCM 线格式三处各写一份 48000/16000/2/1**（采集侧、App 门面、CarPlay `Profile`）。现收口：`AudioTapFormats` 增 `MEDIA_CHANNELS` / `SPEECH_CHANNELS` 并自算 bytes/ms；`PcmStreams.open` 直接从它取数（删本地 4 个魔数）；`Profile` 删 `sampleRate` / `channels` 字段，包长 / RTP 步进 / deficit 全部改读门面 `pcm.sampleRate/channels`——SETUP 只留 `audioFormatBit` 作**声明** | ✅ 单一真源，wire 零变化 |
+| L2 | `carplay/CarPlayAudioEgress.start` / `CarPlayAacAudioEgress.start` | **建流核对**：PCM 侧核对 `audioFormatBit ↔ PcmKind`（配错 = 车机按错速率解包 → 静音/杂音，原先日志看不出来）；AAC 侧核对「协商率/声道 ↔ 门面 PCM 实际内容」——本路径**无重采样器**（`RtspSession` 现在强制 48 kHz 只有一行注释守着），率不一致会从第一帧起跑调/时长错位 | ✅ 两处一次性 `Log.e`，happy path 零变化 |
+| L3 | `media/host/MediaClock.rtpTimestamp` | **Bug（已修）**：`elapsed_ns * rate` 直接相乘，48 kHz 下约 **53 分钟**把 Long 乘溢出 → 长会话里较晚的音频 re-SETUP（MainAudio 归还后 `restartAudioStreams`）播种出垃圾 RTP 时间戳。改秒/纳秒分开乘（数值与原式完全相同，误差 <1 样本），并补「谁骑本 epoch、谁故意不骑」清单（屏帧头 = 墙钟 NTP；CarPlay AAC = 每流 0 基） | ✅ `assembleDebug` 通过；DiPlay 真机顺带回归（需 >50 min 会话 + 中途音源切走切回才见差异） |
+| L4 | `CarPlayAudioEgress.bytesPerMs` / `activeEgresses`、`CarPlayAacAudioEgress.bytesPerMs` | 只写不读字段 ×3（`bytesPerMs` 赋值即终点；`activeEgresses` 只有 inc/dec，无读者——采集 arm 实际由 `reportCarPlaySessionLive` 门控）。顺带把 `AapAudioEgress.pump` 里自己算的 ms 换算改读门面 `PcmStream.bytesPerMs`（否则门面同名属性反而无人读） | ✅ 已删（含 1 个孤立 import） |
+| L5 | `carplay/protocol/RtpH264Packetizer` + `CarPlayRtspSession.sendVideoAccessUnit` | **复核为活路径，勿删**：词法扫描会把它当死代码——真车机走 `ScreenStreamEgress`（type-110 `dataPort`），但入站客户端（CarPlay Simulator / diplay）以 `Transport: interleaved` SETUP 我们监听的 `_carplay-ctrl` 时用它打 RTP（`docs/CARPLAY_MAC_TEST.md` 工作流）；`splitNals` 另被 `ScreenStreamEgress` 两处复用。已在两处 KDoc 标注归属 | 📝 仅补注释 |
+
+### L-B. 复核后**故意不改**的三条（改则须真机 Audi / DiPlay 复测，勿在源码层盲试）
+
+1. **CarPlay 屏与音频的时钟域不同**：屏帧头用墙钟 NTP 32.32（MIB3 丢相对时间帧，DiPlay 会自愈但原厂不会）；PCM 音频 RTP 从 `MediaClock` 播种；AAC 每条流从 0 起（MainAudio claim 比画面晚 ~2 s，从 `MediaClock` 播种会被 Audi 整条压住）。三者只在「AVC PTS + AAP 音频 ts + PCM 播种」上同域，其余靠车机 `latencyMs` / `audioLatencyMs` 缓冲吸收。属既有协议外参设计，已在 `MediaClock` KDoc 列表化，防后人按「共享 epoch」想当然改坏。
+2. `HostVideoEncoder` 的 **buffer-input 回退**（Java 逐像素 ARGB→NV12，慢）与 `FrameEgressTee` 每帧 `drawColor(BLACK)`：前者是 Surface 输入不可用时的安全网（含自身 `AVC worker … convertAvg=` 取证），后者是 OEM 缓冲环闪旧帧的防护。删任一条 = 削掉已验证的回退/防护，不做。
+3. `EgressVideoFeed` 的 `ARM_SYNC_WAIT_MS=8s` 同步等 main 上 codec 动作：超时只打「audio may lead video」不 abort——已有取证，无更优的最小改法。

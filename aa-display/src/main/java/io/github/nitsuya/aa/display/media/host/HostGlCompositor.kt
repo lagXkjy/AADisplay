@@ -1048,8 +1048,6 @@ class HostGlCompositor(
             chromeGpuSynced = true
         }
 
-        if (!chromeGpuSynced) return
-
         Matrix.setIdentityM(mvpMatrix, 0)
         GLES20.glUseProgram(tex2dProgram)
         GLES20.glEnable(GLES20.GL_BLEND)
@@ -1104,7 +1102,6 @@ class HostGlCompositor(
             lastCursorY = qY
             cursorGpuSynced = true
         }
-        if (!cursorGpuSynced) return
 
         val tipX = ox + qX
         val tipY = oy + qY

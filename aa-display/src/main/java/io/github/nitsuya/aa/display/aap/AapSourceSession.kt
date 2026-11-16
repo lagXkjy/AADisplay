@@ -42,6 +42,10 @@ import io.github.nitsuya.aa.display.media.host.buildMultiPointerEvent
 import io.github.nitsuya.aa.display.egress.ProjectionSessionGate
 import io.github.nitsuya.aa.display.ui.aa.split.SplitPane
 import aap_protobuf.service.inputsource.message.TouchEventOuterClass.TouchEvent
+import android.Manifest
+import android.bluetooth.BluetoothManager
+import android.os.Build
+import androidx.annotation.RequiresPermission
 import net.prototux.aare.aap.AapLog
 import net.prototux.aare.aap.AapSession
 import net.prototux.aare.aap.Priority
@@ -237,6 +241,7 @@ class AapSourceSession(
         start()
     }
 
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     private fun armWireless(updateStatus: Boolean = true) {
         if (!running.get()) return
         if (autoStarter != null) return
@@ -249,8 +254,8 @@ class AapSourceSession(
             WirelessConnector.Options(bootstrap = WirelessBootstrap.Options(
                 instanceId = instanceId(),
                 deviceName = runCatching {
-                    app.getSystemService(android.content.Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
-                }.getOrNull()?.adapter?.name?.ifEmpty { null } ?: android.os.Build.MODEL,
+                    app.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                }.getOrNull()?.adapter?.name?.ifEmpty { null } ?: Build.MODEL,
             )))
         wireless = connector
         val starter = WirelessAutoStarter(app, log) { device ->

@@ -6,6 +6,12 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * RFC 6184 H.264 over RTP: single NAL or FU-A fragments.
  * Access units may contain Annex-B start codes or length-prefixed NALs from MediaCodec.
+ *
+ * **不是死代码**：真车机走 [ScreenStreamEgress]（type-110 `dataPort`），但本类服务另一条
+ * 活路径——我们监听的 `_carplay-ctrl` 被入站客户端（CarPlay Simulator / diplay 戒探）以
+ * `Transport: interleaved` SETUP + RECORD 时，[CarPlayRtspSession.sendVideoAccessUnit] 用本类
+ * 把 AU 打成 RTP 再按 `$`+channel 封进 RTSP（见 docs/CARPLAY_MAC_TEST.md）。[splitNals] 另被
+ * [ScreenStreamEgress] 的两处 NAL 拆分复用。按“零引用”扫到请先查此处。
  */
 class RtpH264Packetizer(
     private val payloadType: Int = 96,

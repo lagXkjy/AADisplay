@@ -324,7 +324,7 @@ class AapAudioEgress {
     private fun pump(profile: Profile, channel: AudioChannel, flag: AtomicBoolean) {
         val framesPerPacket = (profile.sampleRate * PACKET_INTERVAL_MS / 1000L).toInt()
         val bytesPerPacket = framesPerPacket * profile.channels * 2
-        val bytesPerMs = (profile.sampleRate * profile.channels * 2L / 1000L).coerceAtLeast(1L)
+        val bytesPerMs = profile.pcm.bytesPerMs
         val scratch = ByteArray(bytesPerPacket)
         var packets = 0
         var pulledTotal = 0L

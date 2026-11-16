@@ -16,7 +16,6 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.Arrays
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -59,17 +58,28 @@ class CarPlayAudioEgress(
         "cp-${profile.label}",
         PcmLatency.LOOSE,
     )
-    private val bytesPerMs = pcm.bytesPerMs
 
     val isRunning: Boolean
         get() = running.get()
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
+        // SETUP 向车机声明的是 [Profile.audioFormatBit]，而包长 / RTP 步进按门面 PCM 实际
+        // 内容算。bit ↔ PcmKind 配错（或采集侧改了率但 bit 没改）只会让车机按错速率解我们
+        // 的包 → 静音 / 杂音，且日志上看不出来。建流时一次性核对。
+        val expectedBit = expectedFormatBitFor(profile.kind)
+        if (expectedBit != profile.audioFormatBit) {
+            Log.e(
+                CarPlayConsts.TAG,
+                "CarPlay ${profile.label} audio wire mismatch: audioFormat=" +
+                    "0x${profile.audioFormatBit.toString(16)} but the ${pcm.sampleRate}Hz/" +
+                    "${pcm.channels}ch stream expects 0x${expectedBit.toString(16)} " +
+                    "— HU will decode our packets wrong (silence / 杂音)",
+            )
+        }
         // Re-assert capture arm (session live already arms; this recovers after
         // MediaProjection onStop). Do not pair with disable on stop — DiPlay soft
         // reconnect TEARDOWNs UDP briefly and must not unmute the phone speaker.
-        activeEgresses.incrementAndGet()
         try {
             CoreApi.setCarPlayAudioEgressEnabled(true)
         } catch (e: Throwable) {
@@ -95,7 +105,6 @@ class CarPlayAudioEgress(
         pcm.stop()
         worker?.interrupt()
         worker = null
-        activeEgresses.decrementAndGet()
         // Capture stays armed while CarPlayProjectionService reports session live;
         // reportCarPlaySessionLive(false) is the only disarm path for soft reconnect.
         Log.i(CarPlayConsts.TAG, "CarPlay ${profile.label} audio TX stopped")
@@ -115,8 +124,8 @@ class CarPlayAudioEgress(
         val ssrc = profile.ssrc
         var sequence = 0
         var nonceCounter = 0L
-        val framesPerPacket = (profile.sampleRate * PACKET_INTERVAL_MS / 1000L).toInt()
-        val bytesPerPacket = framesPerPacket * profile.channels * 2
+        val framesPerPacket = (pcm.sampleRate * PACKET_INTERVAL_MS / 1000L).toInt()
+        val bytesPerPacket = framesPerPacket * pcm.channels * 2
         val payload = ByteArray(bytesPerPacket)
         val cipher = Cipher.getInstance("ChaCha20-Poly1305")
         val keySpec = SecretKeySpec(key, "ChaCha20")
@@ -132,10 +141,12 @@ class CarPlayAudioEgress(
         var lastShortLogMs = 0L
         var lastMildLateLogMs = 0L
         MediaClock.ensureRunning()
-        // Seed RTP from the shared media clock (same epoch as screen NTP), then advance
-        // by exactly one packet of samples. Wall-clock RTP on every packet makes DiPlay
-        // insert silence whenever the TX thread runs late (resync / Binder stall).
-        var rtpTimestamp = MediaClock.rtpTimestamp(profile.sampleRate)
+        // Seed RTP from the shared media clock (same epoch as the AVC PTS — **not** the
+        // wall NTP in the screen header; see MediaClock KDoc: cross-domain A/V alignment
+        // rides the HU's latencyMs / audioLatencyMs buffers), then advance by exactly one
+        // packet of samples. Wall-clock RTP on every packet makes DiPlay insert silence
+        // whenever the TX thread runs late (resync / Binder stall).
+        var rtpTimestamp = MediaClock.rtpTimestamp(pcm.sampleRate)
         // Session-live arms capture before RTSP audio SETUP; the ring fills to LIVE_*
         // while phone mute is already on. Flush that pre-TX backlog so DiPlay does not
         // start ~100–200ms behind the phone tap.
@@ -231,7 +242,7 @@ class CarPlayAudioEgress(
                     // a phone-side supply gap — distinct from the car-side underflow/queue
                     // counters, and from the TX-late "cadence drop-live" marker.
                     lastShortLogMs = System.currentTimeMillis()
-                    val deficitMs = (bytesPerPacket - n) * 1_000L / (profile.sampleRate * profile.channels * 2L)
+                    val deficitMs = (bytesPerPacket - n) * 1_000L / (pcm.sampleRate * pcm.channels * 2L)
                     Log.i(
                         CarPlayConsts.TAG,
                         "CarPlay ${profile.label} audio short read deficit=${deficitMs}ms " +
@@ -319,15 +330,14 @@ class CarPlayAudioEgress(
     }
 
     /**
-     * SETUP bits + which facade PCM stream to read (sampleRate / channels are the wire
-     * declaration and must agree with what the facade serves for [kind]).
+     * SETUP bits + which facade PCM stream to read. 本类**不**自带采样率/声道：
+     * 包长、RTP 步进、时间戳全部取门面 PCM 流的实际内容（`pcm.sampleRate/channels`），
+     * [audioFormatBit] 只是向车机的声明，[expectedFormatBitFor] 运行时核对二者配对。
      */
     class Profile(
         val label: String,
         val audioType: String,
         val audioFormatBit: Long,
-        val sampleRate: Int,
-        val channels: Int,
         val ssrc: Int,
         val kind: PcmKind,
     )
@@ -349,14 +359,18 @@ class CarPlayAudioEgress(
          */
         val RESYNC_LATE_NS = PACKET_INTERVAL_NS * 4
         private const val PAYLOAD_TYPE = 96
-        private val activeEgresses = AtomicInteger(0)
+
+        /**
+         * DiPlay 线路位与门面 [PcmKind] 流的唯一配对位（数字本身只存在
+         * [io.github.nitsuya.aa.display.xposed.audio.AudioTapFormats] 一处）。[start] 核对。
+         */
+        fun expectedFormatBitFor(kind: PcmKind): Long =
+            if (kind == PcmKind.MEDIA) AUDIO_FORMAT_PCM_48K_STEREO else AUDIO_FORMAT_PCM_16K_MONO
 
         val MEDIA = Profile(
             label = "media",
             audioType = "media",
             audioFormatBit = AUDIO_FORMAT_PCM_48K_STEREO,
-            sampleRate = 48_000,
-            channels = 2,
             ssrc = 0xAAD15A01.toInt(),
             kind = PcmKind.MEDIA,
         )
@@ -365,8 +379,6 @@ class CarPlayAudioEgress(
             label = "speech",
             audioType = "speech",
             audioFormatBit = AUDIO_FORMAT_PCM_16K_MONO,
-            sampleRate = 16_000,
-            channels = 1,
             ssrc = 0xAAD15A02.toInt(),
             kind = PcmKind.SPEECH,
         )
