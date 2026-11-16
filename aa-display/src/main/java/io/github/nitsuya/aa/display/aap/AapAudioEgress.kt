@@ -4,6 +4,7 @@ import aap_protobuf.service.control.message.AudioFocusStateTypeOuterClass.AudioF
 import aap_protobuf.service.media.shared.message.AudioConfigurationOuterClass.AudioConfiguration
 import aap_protobuf.service.media.sink.message.AudioStreamTypeOuterClass.AudioStreamType
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import io.github.nitsuya.aa.display.CoreApi
 import io.github.nitsuya.aa.display.media.host.MediaClock
@@ -103,6 +104,44 @@ class AapAudioEgress {
 
     /** The car's last focus word lets the MEDIA pump run (read by the focus-retry check). */
     fun hasMediaFocus(): Boolean = mediaFocused.get()
+
+    // Underflow forensics: the head unit's own sink going dry (AUDIO_UNDERFLOW_NOTIFICATION,
+    // 0x800B) is the only confirmation that what the driver heard was a real gap. The counter
+    // alone was readable only every 500 packets (10 s), so events could not be lined up with
+    // a phone-side marker. First event of a burst logs at once, later ones aggregate.
+    private val underflowGate = Any()
+    private var ufWindowStartMs = 0L
+    private var ufWindowCount = 0
+    private var ufLastEventMs = 0L
+    private var ufNextLogAtMs = 0L
+
+    /** Called from the AAP reader thread for every 0x800B on any audio sink. */
+    fun noteUnderflow(channel: AudioChannel) {
+        val now = SystemClock.elapsedRealtime()
+        val media = channel.streamType == AudioStreamType.AUDIO_STREAM_MEDIA
+        val burst = synchronized(underflowGate) {
+            if (ufWindowCount == 0) ufWindowStartMs = now
+            ufWindowCount++
+            // Gap to the previous event: separates one long dropout from a stutter burst.
+            val gapMs = if (ufLastEventMs == 0L) -1L else now - ufLastEventMs
+            ufLastEventMs = now
+            if (now < ufNextLogAtMs) return@synchronized null
+            ufNextLogAtMs = now + UNDERFLOW_LOG_GAP_MS
+            val n = ufWindowCount
+            val spanMs = now - ufWindowStartMs
+            ufWindowCount = 0
+            Triple(n, spanMs, gapMs)
+        } ?: return
+        val ring = (if (media) MEDIA else GUIDANCE).ring
+        Log.w(
+            AapConsts.TAG,
+            "AapAudio ${if (media) "media" else "guidance"} HU UNDERFLOW n=${burst.first} " +
+                "span=${burst.second}ms gap=${burst.third}ms total=${channel.underflows} " +
+                "started=${channel.started} dropped=${channel.droppedChunks} " +
+                "avail=${ring.availableBytes}B ringDrop=${ring.droppedBytes}B " +
+                "slowPulls=${ring.slowPulls} maxPullMs=${ring.maxPullMs}ms",
+        )
+    }
 
     fun onAudioFocus(state: AudioFocusStateType) {
         when (state) {
@@ -282,12 +321,15 @@ class AapAudioEgress {
     private fun pump(profile: Profile, channel: AudioChannel, flag: AtomicBoolean) {
         val framesPerPacket = (profile.sampleRate * PACKET_INTERVAL_MS / 1000L).toInt()
         val bytesPerPacket = framesPerPacket * profile.channels * 2
+        val bytesPerMs = (profile.sampleRate * profile.channels * 2L / 1000L).coerceAtLeast(1L)
         val scratch = ByteArray(bytesPerPacket)
         var packets = 0
         var pulledTotal = 0L
         var nextPacketAt = System.nanoTime()
         var pullFailLogged = false
         var lastShortLogMs = 0L
+        var lastPacingLogMs = 0L
+        var pacingMisses = 0
         var silentMs = 0L
         var inHold = false
         try {
@@ -298,10 +340,37 @@ class AapAudioEgress {
                     val ms = sleepNs / 1_000_000L
                     val ns = (sleepNs % 1_000_000L).toInt()
                     Thread.sleep(ms, ns)
-                } else if (sleepNs < -PACKET_INTERVAL_NS) {
-                    // Drop the backlog locally; the system ring is already drop-to-live.
-                    profile.ring.clear()
-                    nextPacketAt = System.nanoTime()
+                } else {
+                    // Open-loop pacing: the pump paces on its own wall clock, so a wake-up
+                    // that lands late eats the head unit's buffer, and past one packet interval
+                    // the local backlog is dropped — an audible hole that used to leave no trace.
+                    val lateMs = -sleepNs / 1_000_000L
+                    if (sleepNs < -PACKET_INTERVAL_NS) {
+                        // Drop the backlog locally; the system ring is already drop-to-live.
+                        val lostMs = profile.ring.availableBytes / bytesPerMs
+                        pacingMisses++
+                        profile.ring.clear()
+                        nextPacketAt = System.nanoTime()
+                        if (System.currentTimeMillis() - lastPacingLogMs > PACING_LOG_GAP_MS) {
+                            lastPacingLogMs = System.currentTimeMillis()
+                            Log.w(
+                                AapConsts.TAG,
+                                "AapAudio ${profile.label} PACING MISS late=${lateMs}ms — dropped " +
+                                    "${lostMs}ms buffered, ring cleared (misses=$pacingMisses) " +
+                                    "underflow=${channel.underflows} dropped=${channel.droppedChunks}",
+                            )
+                        }
+                    } else if (lateMs >= PACING_LATE_LOG_MS &&
+                        System.currentTimeMillis() - lastPacingLogMs > PACING_LOG_GAP_MS
+                    ) {
+                        lastPacingLogMs = System.currentTimeMillis()
+                        Log.w(
+                            AapConsts.TAG,
+                            "AapAudio ${profile.label} PACING LATE ${lateMs}ms — eating the HU " +
+                                "buffer (avail=${profile.ring.availableBytes}B " +
+                                "misses=$pacingMisses underflow=${channel.underflows})",
+                        )
+                    }
                 }
 
                 val n = try {
@@ -373,7 +442,9 @@ class AapAudioEgress {
                         AapConsts.TAG,
                         "AapAudio ${profile.label} pkt=$packets pulled=${pulledTotal / 1024}KB " +
                             "underflow=${channel.underflows} dropped=${channel.droppedChunks} " +
-                            "avail=${profile.ring.availableBytes}B ringDrop=${profile.ring.droppedBytes}B",
+                            "avail=${profile.ring.availableBytes}B ringDrop=${profile.ring.droppedBytes}B " +
+                            "slowPulls=${profile.ring.slowPulls} maxPullMs=${profile.ring.maxPullMs}ms " +
+                            "pacingMisses=$pacingMisses",
                     )
                 }
                 nextPacketAt += PACKET_INTERVAL_NS
@@ -420,6 +491,12 @@ class AapAudioEgress {
     companion object {
         private const val PACKET_INTERVAL_MS = 20L
         private const val PACKET_INTERVAL_NS = PACKET_INTERVAL_MS * 1_000_000L
+        /** Wake-up lag worth a line: already half a packet of HU buffer eaten. */
+        private const val PACING_LATE_LOG_MS = 10L
+        /** Throttle for both pacing markers. */
+        private const val PACING_LOG_GAP_MS = 3_000L
+        /** Aggregate window for the HU 0x800B underflow marker (first event logs at once). */
+        private const val UNDERFLOW_LOG_GAP_MS = 2_000L
         private const val BITS = 16
         private const val MEDIA_RATE = 48_000
         private const val MEDIA_CH = 2

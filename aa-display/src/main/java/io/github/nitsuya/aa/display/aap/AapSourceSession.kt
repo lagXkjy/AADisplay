@@ -1126,6 +1126,9 @@ class AapSourceSession(
             audioEgress.onChannelReady(channel, config)
             audioEgress.attach(channel)
         }
+
+        /** Car-side gap marker (0x800B) — see [AapAudioEgress.noteUnderflow]. */
+        override fun onUnderflow(channel: AudioChannel) = audioEgress.noteUnderflow(channel)
     }
 
     /**

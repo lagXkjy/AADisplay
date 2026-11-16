@@ -52,6 +52,22 @@ class AudioPullRing(
     var droppedBytes = 0L
         private set
 
+    /**
+     * Pulls that took at least [SLOW_PULL_MS] since ring creation. The pull is a synchronous
+     * Binder round trip into a drop-to-live system ring (trim at 60 ms, floor 20 ms): a pull
+     * slower than that throws audio away UPSTREAM, invisible in this ring (neither
+     * [droppedBytes] nor [availableBytes] moves) — which is exactly the phone-side supply gap
+     * that shows up in the car as a hole and in the system watchdog as `dropDelta`.
+     */
+    @Volatile
+    var slowPulls = 0L
+        private set
+
+    /** Slowest [pull] round trip since ring creation, ms. */
+    @Volatile
+    var maxPullMs = 0L
+        private set
+
     /** Bytes currently buffered (for pacing-thread diagnostics). */
     val availableBytes: Int
         get() = synchronized(lock) { available }
@@ -63,6 +79,7 @@ class AudioPullRing(
             // (GL compositor / C2 encoder) opens a silence hole in the paced stream.
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             var failLogged = false
+            var lastSlowPullLogMs = 0L
             while (running.get()) {
                 if (flushRequested.get()) {
                     // Run the flush HERE: the worker is the only ring writer, so
@@ -73,7 +90,7 @@ class AudioPullRing(
                     for (i in 0 until MAX_FLUSH_PULLS) {
                         val got = try {
                             pull(PULL_MAX_BYTES)
-                        } catch (e: InterruptedException) {
+                        } catch (_: InterruptedException) {
                             aborted = true
                             ByteArray(0)
                         } catch (_: Throwable) {
@@ -89,6 +106,7 @@ class AudioPullRing(
                     if (aborted) break
                     continue
                 }
+                val t0 = System.nanoTime()
                 val got = try {
                     pull(PULL_MAX_BYTES)
                 } catch (e: InterruptedException) {
@@ -99,6 +117,18 @@ class AudioPullRing(
                         logI("pull $label failed — ring will stay empty")
                     }
                     ByteArray(0)
+                }
+                val pullMs = (System.nanoTime() - t0) / 1_000_000L
+                if (pullMs >= SLOW_PULL_MS) {
+                    slowPulls++
+                    if (pullMs > maxPullMs) maxPullMs = pullMs
+                    if (System.currentTimeMillis() - lastSlowPullLogMs > SLOW_PULL_LOG_GAP_MS) {
+                        lastSlowPullLogMs = System.currentTimeMillis()
+                        logW(
+                            "pull $label took ${pullMs}ms (slowPulls=$slowPulls " +
+                                "maxPullMs=${maxPullMs}ms) — upstream ring trimmed to live while blocked",
+                        )
+                    }
                 }
                 if (got.isEmpty()) {
                     // System ring is drop-to-live (≤100 ms): nothing new for now.
@@ -277,9 +307,20 @@ class AudioPullRing(
         private const val MAX_FLUSH_PULLS = 8
         /** Bounds the caller-side wait for the worker to finish a flush. */
         private const val FLUSH_TIMEOUT_MS = 300L
+        /**
+         * Alert floor below the system ring's 60 ms drop-to-live trim ([AudioTapFormats
+         * .LIVE_HIGH_MS]): a pull blocked past the trim point can only mean stale PCM was
+         * already discarded before this thread could take it.
+         */
+        private const val SLOW_PULL_MS = 40L
+        private const val SLOW_PULL_LOG_GAP_MS = 2_000L
 
         private fun logI(msg: String) {
             android.util.Log.i("AADisplay_AudioPullRing", msg)
+        }
+
+        private fun logW(msg: String) {
+            android.util.Log.w("AADisplay_AudioPullRing", msg)
         }
     }
 }

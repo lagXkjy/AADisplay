@@ -299,21 +299,22 @@ object HostAppPickerOverlay {
                 if (action == MotionEvent.ACTION_CANCEL || touchMoved) {
                     return true
                 }
-                return handleTap(x, y)
+                handleTap(x, y)
+                return true
             }
             else -> return true
         }
     }
 
-    private fun handleTap(xNorm: Float, yNorm: Float): Boolean {
+    private fun handleTap(xNorm: Float, yNorm: Float) {
         val closeTopNorm = 1f - CLOSE_BOTTOM - CLOSE_H
         if (yNorm in closeTopNorm..(closeTopNorm + CLOSE_H)) {
             close()
-            return true
+            return
         }
         if (yNorm < GRID_TOP || yNorm >= closeTopNorm) {
             close()
-            return true
+            return
         }
 
         // Use live encode size (AAP / CarPlay may differ from ENCODE_* defaults).
@@ -331,7 +332,7 @@ object HostAppPickerOverlay {
 
         if (touchY < gridTop || touchY > gridBottom) {
             close()
-            return true
+            return
         }
 
         var y = gridTop - scrollY
@@ -352,7 +353,7 @@ object HostAppPickerOverlay {
                     val bottom = top + cellH
                     if (touchX in left..right && touchY in top..bottom) {
                         launch(row.entry)
-                        return true
+                        return
                     }
                     col++
                     if (col >= COLS) {
@@ -363,7 +364,6 @@ object HostAppPickerOverlay {
             }
         }
         close()
-        return true
     }
 
     private fun launch(entry: SplitAppEntry) {
@@ -450,7 +450,7 @@ object HostAppPickerOverlay {
             if (pkg == "android" || pkg == "com.android.systemui") return@mapNotNull null
             SplitAppEntry(
                 packageName = pkg,
-                label = ai.loadLabel(pm)?.toString() ?: pkg,
+                label = ai.loadLabel(pm).toString(),
                 icon = null,
             )
         }.distinctBy { it.packageName }
