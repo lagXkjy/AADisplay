@@ -43,7 +43,7 @@ AADisplay 是 [Nitsuya/AADisplay](https://github.com/Nitsuya/AADisplay) 的生�
 | `ui/window/` | 显示会话策略（`DisplaySessionPolicy`：Delay Destroy / keep-awake；二次出口 live 门控；手机悬浮 UI 已移除） |
 | `ui/aa/split/` | 双 VD / 分屏门面 `SplitDisplayController` + 协作类（`SplitVdLifecycle` / `SplitLaunchRestore` / `SplitOwnership` / `SplitInputRecents` / `SplitImeController` / `PaneAppStack` / `SplitLockedPeelController` 等；每窗最多 3 应用保活） |
 | `egress/` | 二次出口中性层：`EgressChannel`（通道选择持久化，契约冻结）＋ `ProjectionSessionGate`（CarPlay ∪ AAP 会话是否存活；AIDL 仍名 CarPlay）＋ `ProjectionEgress`（协议后端契约/注册表）＋ `ChannelOrchestrator`（注册表驱动切换，不 import 协议包） |
-| `media/host/` | 共享 Host 黑盒：GL 合成 / AVC / chrome / 触控桥（AAP+CarPlay 复用；`HostEncodeConsts`） |
+| `media/host/` | 共享 Host 黑盒：`HostDisplaySession`（GL/VD 编排接口）+ GL 合成 / AVC / chrome / 触控桥（AAP+CarPlay 复用；`HostEncodeConsts`） |
 | `media/pcm/` | App 侧 PCM 拉取环 `AudioPullRing`（对 `CoreApi` pull；真实采集在 `xposed/carplay`） |
 | `carplay/` | 无线 CarPlay Source：协议 / FGS / session 编排 / 状态页绑定（出画经 `media/host`） |
 | `xposed/carplay/` | system_server 侧 CarPlay 能力（`CarPlayAudioCapture` / `CarPlayProcessBoost` / `CarPlayBootArm`；非协议栈） |
@@ -194,7 +194,7 @@ Debug 联调可 `adb install -r aa-display/build/outputs/apk/debug/aa-display-*.
 
 - `xposed/CoreManagerService.kt`
 - `ui/aa/split/SplitDisplayController.kt`（双 VD 创建 / 分屏 / Surface / 任务）
-- `media/host/`（GL/AVC）／`aap/AapDisplayBridge.kt`／`carplay/CarPlayHostRuntime.kt`（协议侧武装）
+- `media/host/HostDisplaySession`（GL/VD 编排接口）／`aap/AapDisplayBridge.kt`／`carplay/CarPlayHostBoot.kt`（协议侧武装）
 
 注意 CHANGELOG 中的 **display profile lock**、固定 **Delay Destroy = 180s**、TaskView 稳定性相关行为，避免重引入重连闪烁或过早销毁。
 
@@ -253,7 +253,7 @@ Debug 联调可 `adb install -r aa-display/build/outputs/apk/debug/aa-display-*.
 | 仪表横条歌词 | `xposed/cluster/ClusterLyricMirror.kt`；AAP `AapNowPlaying` / CarPlay NP |
 | 音视频单发声 / 三源仪表 | `util/AvMediaArbiter.kt`、`util/MusicAppClassifier.kt`；`SplitBuriedPlayback` |
 | **仪表歌词换句 / 0:00 / 跳秒（试验备忘）** | [docs/CLUSTER_LYRIC_CLOCK.md](docs/CLUSTER_LYRIC_CLOCK.md) |
-| 车机画面与触控（AAP/CP） | `media/host`（`HostGlCompositor` / `HostInputBridge`）、`aap/AapDisplayBridge`、`carplay/CarPlayHostRuntime` |
+| 车机画面与触控（AAP/CP） | `media/host`（`HostDisplaySession` / `HostGlCompositor` / `HostInputBridge`）、`aap/AapDisplayBridge`、`carplay/CarPlayHostBoot` |
 | 车机画面与触控（遗留 Car SDK 壳） | **已删除**；见 [docs/GEARHEAD_LEGACY.md](docs/GEARHEAD_LEGACY.md) |
 | 显示会话策略（Delay Destroy / keep-awake） | `ui/window/DisplaySessionPolicy.kt` |
 | 虚拟屏多应用栈（Max 3） | `ui/aa/split/PaneAppStack.kt`、`SplitDisplayController.kt` 及同目录协作类 |

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Host 显示会话接口合并：** `media/host/HostDisplaySession` + `DefaultHostDisplaySession` 收敛原 `CarPlayHostRuntime` / `AapDisplayBridge` 重复的 GL·双 VD 编排；协议经接口 `ensureStarted` / `resize` / `attachEncoder` / `stop`，CarPlay 侧 `CarPlayHostBoot`、AAP 侧瘦身 `AapDisplayBridge`（仅编码器→VideoChannel）。行为不变。
+
 ## 2.1 — 同步 AARE v1.5.0 协议栈（AAP）
 
 versionCode **20001** / versionName **2.1**。`vendor/aare-aap` 从 `5ac79ba`（v1.4.0 等价）重 pin 到上游 tag **v1.5.0**，本地叠层（USB stale-drain、TLS 诊断、focus 重请求等）已重新合入，`assembleDebug` 通过。

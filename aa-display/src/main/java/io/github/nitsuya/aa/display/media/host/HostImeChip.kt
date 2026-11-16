@@ -13,8 +13,7 @@ import io.github.nitsuya.aa.display.util.AABroadcastConst
  * IME pane for the Host encode canvas (CarPlay + AAP). [SplitImeController]
  * broadcasts [AABroadcastConst.ACTION_IME_VISIBILITY]; [HostGlCompositor]
  * paints the chip and [HostInputBridge] hit-tests it. Bound from
- * [io.github.nitsuya.aa.display.carplay.CarPlayHostRuntime] /
- * [io.github.nitsuya.aa.display.aap.AapDisplayBridge].
+ * [HostDisplaySession] (shared AAP / CarPlay Host boot).
  */
 internal object HostImeChip {
     @Volatile

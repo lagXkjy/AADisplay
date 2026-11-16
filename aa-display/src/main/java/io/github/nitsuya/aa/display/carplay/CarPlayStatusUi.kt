@@ -167,7 +167,7 @@ object CarPlayStatusUi {
         val aap = EgressChannel.useAapEgress(activity)
         val armed = CarPlayProjectionService.isSessionArmed()
         val aapArmed = AapProjectionService.isSessionArmed()
-        val hostUp = CarPlayHostRuntime.isRunning()
+        val hostUp = CarPlayHostBoot.isRunning()
         val aaInstalled = EgressChannel.isAndroidAutoInstalled(activity)
 
         val (cpState, cpDetail, cpColor) = when {

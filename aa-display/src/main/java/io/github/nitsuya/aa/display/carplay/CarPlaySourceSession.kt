@@ -101,7 +101,7 @@ class CarPlaySourceSession(
      * Next [prepareMediaPipeline] boots Host again.
      */
     private fun releaseHostPipeline(reason: String) {
-        if (!mediaPrepared.get() && !CarPlayHostRuntime.isRunning()) return
+        if (!mediaPrepared.get() && !CarPlayHostBoot.isRunning()) return
         Log.i(CarPlayConsts.TAG, "release host pipeline ($reason)")
         cancelGlRebindRetry()
         glCompositor?.onRateReport = null
@@ -112,7 +112,7 @@ class CarPlaySourceSession(
         tee.setGlExclusive(false)
         encoder.stop()
         glCompositor = null
-        CarPlayHostRuntime.stop(reason)
+        CarPlayHostBoot.stop(reason)
         mediaPrepared.set(false)
         airplayDialed.set(false)
         supplyFps = CarPlayConsts.DEFAULT_VIDEO_FPS
@@ -185,8 +185,8 @@ class CarPlaySourceSession(
         val first = mediaPrepared.compareAndSet(false, true)
         // Arm the session gate before Host onCreateSplitDisplay so pane creation is live.
         reportOwnerLive(true)
-        if (!first && CarPlayHostRuntime.isRunning()) {
-            CarPlayHostRuntime.compositorOrNull()?.let { gl ->
+        if (!first && CarPlayHostBoot.isRunning()) {
+            CarPlayHostBoot.compositorOrNull()?.let { gl ->
                 if (glCompositor !== gl) {
                     glCompositor = gl
                     gl.onRateReport = { target, actual -> onRateReport(target, actual) }
@@ -195,8 +195,8 @@ class CarPlaySourceSession(
             return
         }
         Log.i(CarPlayConsts.TAG, "prepareMediaPipeline reason=$reason")
-        CarPlayHostRuntime.ensureStartedSync(appContext, timeoutMs = 5_000L)
-        CarPlayHostRuntime.compositorOrNull()?.let { gl ->
+        CarPlayHostBoot.ensureStartedSync(appContext, timeoutMs = 5_000L)
+        CarPlayHostBoot.compositorOrNull()?.let { gl ->
             glCompositor = gl
             gl.onRateReport = { target, actual -> onRateReport(target, actual) }
         }
@@ -587,7 +587,7 @@ class CarPlaySourceSession(
         // Keep split VDs / touch shell == encode canvas (Audi /info 1412×654 vs boot 1280×720).
         // Safe while streaming: only resizes VD buffers, does not recycle MediaCodec.
         if (wantGl) {
-            CarPlayHostRuntime.resizeShell(encW, encH)
+            CarPlayHostBoot.resizeShell(encW, encH)
         }
         // Live screen stream: never recycle MediaCodec (mid-stream CONFIG → Audi kill).
         if (rtsp?.isStreaming() == true) {
@@ -620,11 +620,11 @@ class CarPlaySourceSession(
         bindGlOrTee(fps, forceFreshSurface = forceSurfaceRefresh)
     }
 
-    /** Pull [CarPlayHostRuntime] compositor into this session (sync boot when needed). */
+    /** Pull Host display session compositor into this session (sync boot when needed). */
     private fun resolveGlCompositor(waitMs: Long): HostGlCompositor? {
         glCompositor?.let { return it }
-        CarPlayHostRuntime.ensureStartedSync(appContext, timeoutMs = waitMs)
-        val gl = CarPlayHostRuntime.compositorOrNull() ?: return null
+        CarPlayHostBoot.ensureStartedSync(appContext, timeoutMs = waitMs)
+        val gl = CarPlayHostBoot.compositorOrNull() ?: return null
         // Assign locally — do not call ProjectionService.attachGlCompositor (re-enters bind).
         glCompositor = gl
         gl.onRateReport = { target, actual -> onRateReport(target, actual) }

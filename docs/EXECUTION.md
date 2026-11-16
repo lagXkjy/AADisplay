@@ -477,7 +477,7 @@ CarPlay Host（唯一 CP 出画路径，GPU 零拷贝）:
 
 - SETUP `type=110` 后连 `dataPort`；密钥 = HKDF(pairVerify.shared, `DataStream-Salt{id}`, …)。
 - 帧率状态机在 `CarPlaySourceSession`（60↔30）；**不重发 SETUP**。DiPlay 解码帧率自持，车机需设 60fps。
-- **出画互斥**：`EgressChannel` AA XOR CarPlay；无 AA 壳双通道 tee。GL/VD 由 `CarPlayHostRuntime`（FGS 拥有）在 `prepareMediaPipeline` 时武装（非开机空转）；`CarPlayHostActivity` 仅可选 trampoline。日志 `feed=gl-compositor`（正常）/ `feed=tee-canvas`（仅 Runtime 未挂上时）；`HostGlCompositor rate ~XXfps`（仅 encoder attach 后）。
+- **出画互斥**：`EgressChannel` AA XOR CarPlay；无 AA 壳双通道 tee。GL/VD 由 `HostDisplaySession`（经 `CarPlayHostBoot`，FGS 拥有）在 `prepareMediaPipeline` 时武装（非开机空转）；`CarPlayHostActivity` 仅可选 trampoline。日志 `feed=gl-compositor`（正常）/ `feed=tee-canvas`（仅 Host 未挂上时）；`HostGlCompositor rate ~XXfps`（仅 encoder attach 后）。
 
 **音频（media ⊕ speech，互斥内容）**
 
@@ -541,9 +541,11 @@ ClusterLyricMirror（system_server）
 
 目标：视频 Host + PCM 拉取在中性 `media/` 底层黑盒；协议（`carplay/` / `aap/`）在上层只消费；`ui/aa/split` 不 import 协议细节；共享 `egress/` 中性层（`EgressChannel` 通道选择 / `ProjectionSessionGate` 会话门控 / `ProjectionEgress` 后端注册表 + `ChannelOrchestrator` 切换）与 `CoreApi`。
 
+协议经 **`HostDisplaySession`**（`media/host`）消费 GL / 双 VD 编排（`ensureStarted` / `resizeShell` / `attachEncoder` / `stop`）；`CarPlayHostBoot` / `AapDisplayBridge` 只做协议侧 hooks 与编码器适配，不重复 Host 编排。
+
 ```
 ui/aa/split/     → CoreApi                              （分屏真源）
-media/host/      → CoreApi + ui.aa.split + util（非协议） （GL/AVC/chrome）
+media/host/      → CoreApi + ui.aa.split + util（非协议） （HostDisplaySession + GL/AVC/chrome）
 media/pcm/       → （仅环缓冲；pull 经调用方注入）
 aap/             → CoreApi + media.host + media.pcm
 carplay/         → CoreApi + media.host + media.pcm + egress/ + Cluster*（读）
@@ -591,7 +593,7 @@ xposed/carplay/  → 仅 system_server 能力，经 ICoreManager 门控
   → AapSourceSession：无线 BT bootstrap / USB AOA
   → TLS + ServiceDiscovery
   → VideoChannel.onVideoStart
-  → AapDisplayBridge：HostGlCompositor + HostVideoEncoder
+  → AapDisplayBridge：HostDisplaySession + HostVideoEncoder
   → CoreApi.onCreateSplitDisplay + setPaneSurface + LastSplitStore restore
   → ProjectionSessionGate.setCarPlayLive(true) + reportCarPlaySessionLive(true)
        （Delay Destroy 挂起、ProcessBoost、AudioCapture arm）
@@ -642,7 +644,7 @@ xposed/carplay/  → 仅 system_server 能力，经 ICoreManager 门控
 | 无线 CarPlay 出口 / 播放链路 | §14 / §14.1 / §14.2、[CARPLAY_CONNECT.md](CARPLAY_CONNECT.md)、[CARPLAY_REFS.md](CARPLAY_REFS.md)、`carplay/`、`egress/ProjectionSessionGate`、`xposed/carplay/` |
 | Android Auto（AAP）出口 | §14.3、[AAP_NATIVE.md](AAP_NATIVE.md)、`aap/`、`vendor/aare-aap` |
 | Binder 拿不到 / 未激活 | `BridgeService.kt`、`CoreManager.kt`、`CoreApi.kt`、`MainActivity.kt` |
-| 双窗创建 / 闪烁 / 尺寸 | `AapDisplayBridge` / `CarPlayHostRuntime`、`CoreManagerService` profile lock、`SplitVdLifecycle` |
+| 双窗创建 / 闪烁 / 尺寸 | `HostDisplaySession` / `AapDisplayBridge` / `CarPlayHostBoot`、`CoreManagerService` profile lock、`SplitVdLifecycle` |
 | 断线黑屏 / 亮手机 / 180s | `DisplaySessionPolicy.kt` |
 | 分屏比例 / 全屏 peel | `HostInputBridge`、`SplitLockedPeelController`、`setSplitFullscreen` |
 | 启动应用 / 栈 / 杀错进程 | `PaneAppStack`、`SplitLaunchRestore`、`SplitOwnership` |

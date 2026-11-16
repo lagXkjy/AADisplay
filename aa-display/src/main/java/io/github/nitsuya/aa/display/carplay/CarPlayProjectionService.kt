@@ -93,12 +93,12 @@ class CarPlayProjectionService : Service() {
         }
 
         override fun stopAndAwait(context: Context, timeoutMs: Long, pollMs: Long) {
-            if (!isSessionArmed() && !CarPlayHostRuntime.isRunning()) return
+            if (!isSessionArmed() && !CarPlayHostBoot.isRunning()) return
             Log.i(CarPlayConsts.TAG, "CarPlay stop (await)")
             finishHost(context)
             stop(context)
             val deadline = SystemClock.elapsedRealtime() + timeoutMs
-            while (isSessionArmed() || CarPlayHostRuntime.isRunning()) {
+            while (isSessionArmed() || CarPlayHostBoot.isRunning()) {
                 if (SystemClock.elapsedRealtime() >= deadline) {
                     Log.w(CarPlayConsts.TAG, "CarPlay stopAndAwait timeout — proceeding")
                     return
@@ -249,12 +249,12 @@ class CarPlayProjectionService : Service() {
         // audio capture arm later in CarPlaySourceSession.prepareMediaPipeline when the
         // HU actually dials (or screen SETUP arrives).
         // Drop orphan VDs left by a prior force-stop / crash (apps kept rendering at 60fps).
-        CarPlayHostRuntime.releaseOrphansIfIdle("listen-arm")
+        CarPlayHostBoot.releaseOrphansIfIdle("listen-arm")
         val s = CarPlaySourceSession(applicationContext)
         session = s
         sessionRef.set(s)
         // If Host was already warm (manual prior session), reuse the compositor.
-        (glCompositorRef.get() ?: CarPlayHostRuntime.compositorOrNull())?.let {
+        (glCompositorRef.get() ?: CarPlayHostBoot.compositorOrNull())?.let {
             glCompositorRef.set(it)
             s.attachGlCompositor(it)
         }
@@ -282,7 +282,7 @@ class CarPlayProjectionService : Service() {
         session?.stop()
         session = null
         sessionRef.set(null)
-        CarPlayHostRuntime.stop(reason)
+        CarPlayHostBoot.stop(reason)
         // Report aggregate live — do not force false if AAP already acquired the bit.
         reportAggregateLive()
         stopForeground(STOP_FOREGROUND_REMOVE)

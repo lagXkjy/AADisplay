@@ -14,10 +14,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * ([io.github.nitsuya.aa.display.xposed.ICoreManager.reportCarPlaySessionLive]);
  * system_server maps that to [io.github.nitsuya.aa.display.ui.window.DisplaySessionPolicy.onSecondaryEgressLiveChanged].
  *
- * Video is exclusive: Host-style GL (CarPlay Host or
- * [io.github.nitsuya.aa.display.aap.AapDisplayBridge]) owns the encoder while
- * this bit is true — callers must not destroy shared split VDs when
- * [isOwnedByOther] is true for their own key.
+ * Video is exclusive: [io.github.nitsuya.aa.display.media.host.HostDisplaySession]
+ * owns the shared GL / split VDs while this bit is true — callers must not destroy
+ * shared split VDs when [isOwnedByOther] is true for their own key.
  */
 object ProjectionSessionGate {
     const val OWNER_CARPLAY = "cp"

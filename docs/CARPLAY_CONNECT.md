@@ -41,7 +41,7 @@ FGS `ensureSession()`（开机 BootArm / 切通道）只做**监听**：
 真正建连时 `prepareMediaPipeline(reason)`（硬约束顺序）：
 
 1. `ProjectionSessionGate` + `reportCarPlaySessionLive(true)`（先于 Host，避免 Coolwalk 压小 VD）
-2. `CarPlayHostRuntime.ensureStartedSync`（GL / 双 VD）
+2. `CarPlayHostBoot.ensureStartedSync` → `HostDisplaySession`（GL / 双 VD）
 3. screen SETUP → `ensureEncoder` → MediaCodec + GL attach
 
 触发点：AirPlay TCP probe 成功 / Bonjour dial / screen SETUP（兜底）。

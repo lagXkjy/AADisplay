@@ -19,7 +19,7 @@ import io.github.nitsuya.aa.display.R
 import io.github.nitsuya.aa.display.aap.AaCertSettingsUi
 import io.github.nitsuya.aa.display.egress.EgressChannel
 import io.github.nitsuya.aa.display.carplay.CarPlayConsts
-import io.github.nitsuya.aa.display.carplay.CarPlayHostRuntime
+import io.github.nitsuya.aa.display.carplay.CarPlayHostBoot
 import io.github.nitsuya.aa.display.carplay.CarPlayStatusUi
 import io.github.nitsuya.aa.display.databinding.ActivityMainBinding
 import io.github.nitsuya.aa.display.util.DisplayDpiStore
@@ -187,7 +187,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
             0
         }
         baseBinding.tvVdDensitySession.text = when {
-            effective <= 0 && !CarPlayHostRuntime.isRunning() &&
+            effective <= 0 && !CarPlayHostBoot.isRunning() &&
                 !EgressChannel.useAapEgress(this) -> "当前：未连接"
             configured > 0 && effective > 0 && effective != configured ->
                 "当前：$effective（已保存 $configured，重连后生效）"
@@ -248,7 +248,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>() {
         }
         // CarPlay Host keeps GL divider + VD dpi in lockstep; push live when Host is up.
         if (carPlay) {
-            CarPlayHostRuntime.applyConfiguredDpi()
+            CarPlayHostBoot.applyConfiguredDpi()
         }
         baseBinding.etVdDensityDpi.clearFocus()
         updateVdDensityInput(saved, carPlay)
