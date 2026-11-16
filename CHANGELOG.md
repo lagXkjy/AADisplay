@@ -10,6 +10,11 @@ versionCode **20001** / versionName **2.1**。`vendor/aare-aap` 从 `5ac79ba`（
 - **视频 focus 催促：** 部分车机建连后从不发 focus 通知（AARE #177，黑屏直到首次触控）：`VideoChannel` 新增 `focusHeard`（每次流重启归零），host 侧 3s / 8s 两档检查仍静默则主动请求 `PROJECTED`。
 - **断链取证：** 会话失败日志补链路快照（最后收 / 发包距今、写阻塞时长、最慢写、队列深度）；USB EIO 类断链可区分空闲断 / 写卡死 / 队列堆积。
 - **触控主屏优先：** 车机列出多个 touch panel（仪表 / 副屏 `is_secondary`）时选主屏，不再误取第一个。
+- **CarPlay 出声修复（Audi MIB3 无声）：** 性能卫生把 AAC/PCM 的 ChaCha 写成 `Cipher.update(buf)` + 发明文，JCE 的 `update` 并不原地加密，车机验签失败丢 RTP（画面仍在，AA 通道不受影响）。改回 `doFinal(in → datagram)`，线字节对齐 2.0，仍零分配。
+- **视频 ack 停摆自愈：** 窗口满且 2s 无 ACK 时 `canSend()` 转 ackless（与音频同阈值）；从不 ACK 的车机原先视频永久停在 8 帧丢弃循环（`docs/AAP_NATIVE.md`）。
+- **system_server 崩溃隔离（稳定性）：** 模块在 system_server 里投的任务 / 协程以前只要抛一个未捕获异常就会带走整个框架（`Looper.loop()` 只 rethrow，平台默认未捕获处理器 `killProcess(myPid())`），而模块开机即注入、确定性抛错每次开机重演。现统一收口：系统侧 Handler 全换 `SafeHandler`（新增 `xposed/util/CrashGuard.kt`，12 个构造点），系统侧协程（`runMain` / `runIO` / 分屏 scope / Delay-Destroy scope）一律带 `crashGuard`。正常路径行为不变；出事从「软重启」变成可 grep 的 `AAD_CrashGuard` 日志（`docs/AUDIT_MINIMAL_CODE.md` §K）。
+- **开机 arm 无限重试收敛：** CarPlay 通道下 `CarPlayBootArm` 拉 FGS 失败时不再每 2s 永久重试（并清掉 debounce），至多 4 次（退避 2/4/8/16s），过后等下一次 BT-ON / 解锁 / 重装触发。用户 force-stop 后不再生生拉。
+- system_server 侧变更（CrashGuard / BootArm）：装包后需**重启**生效。
 
 AAP 能力清单不变（车麦 / 导航仪表 / PhoneStatus 仍不做）；v1.5.0 其余变更（车内浏览器 / 主题 / vehicles.json / ICarProjection 等）均为 AARE app 层自有 UI，与 VirtualDisplay 出画架构无关，不引入。
 
