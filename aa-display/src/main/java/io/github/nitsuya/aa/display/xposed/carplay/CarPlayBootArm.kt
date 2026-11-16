@@ -10,8 +10,9 @@ import android.content.IntentFilter
 import android.os.Looper
 import android.os.SystemClock
 import android.os.Process
-import io.github.nitsuya.aa.display.egress.EgressChannel
+import io.github.nitsuya.aa.display.aap.AapConsts
 import io.github.nitsuya.aa.display.carplay.CarPlayConsts
+import io.github.nitsuya.aa.display.egress.EgressChannel
 import io.github.nitsuya.aa.display.util.EgressChannelMirror
 import io.github.nitsuya.aa.display.xposed.util.log
 import io.github.nitsuya.aa.display.xposed.util.SafeHandler
@@ -20,7 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * system_server early arm for wireless CarPlay Source.
+ * system_server early arm for the secondary-egress FGS (wireless CarPlay **or** AAP).
  *
  * All background FGS arming lives here (system context, no background
  * restrictions): BT ON / user-unlocked / boot / package-replace. The app-side
@@ -35,7 +36,11 @@ import java.util.concurrent.atomic.AtomicLong
  * SDP for `…cafe` fails (`scn=0`) and backs off; the second connect works after cafe
  * is finally listening. This watch runs in system_server (no background-broadcast
  * ban) and starts the app FGS as soon as BT is ON and CE storage is unlocked,
- * when the user last chose CarPlay.
+ * for whichever channel the user last chose. CarPlay: the FGS listens for the HU's
+ * `…cafe` SDP; AAP: the FGS' [io.github.nitsuya.aa.display.aap.wireless.WirelessAutoStarter]
+ * listens for the HU's BT ACL and dials — without it a rebooted phone never answers
+ * a wireless Android Auto connection. (Wired USB AAP needs no arm: the manifest
+ * [io.github.nitsuya.aa.display.aap.usb.AapUsbAccessoryActivity] covers ATTACHED.)
  *
  * Channel signal: [EgressChannelMirror] (`/data/system/…`, written via Binder).
  * No Settings.Global.
@@ -48,6 +53,8 @@ object CarPlayBootArm {
     private const val TARGET_PACKAGE = "io.github.nitsuya.aa.display"
     private const val SERVICE_CLASS =
         "io.github.nitsuya.aa.display.carplay.CarPlayProjectionService"
+    private const val AAP_SERVICE_CLASS =
+        "io.github.nitsuya.aa.display.aap.AapProjectionService"
     private const val DEBOUNCE_MS = 1_500L
     private const val RETRY_MS = 2_000L
     /**
@@ -116,11 +123,14 @@ object CarPlayBootArm {
     }
 
     private fun tryArm(app: Context, reason: String, retry: Int = 0) {
-        if (!isCarPlayChannelSelected(app)) {
+        val channel = resolveChannel(app)
+        if (channel != EgressChannel.CHANNEL_CARPLAY &&
+            channel != EgressChannel.CHANNEL_AAP
+        ) {
             return
         }
         if (!isBluetoothOn(app)) {
-            log(TAG, "skip arm reason=$reason — bluetooth off")
+            log(TAG, "skip arm reason=$reason channel=$channel — bluetooth off")
             return
         }
         val now = SystemClock.elapsedRealtime()
@@ -131,12 +141,18 @@ object CarPlayBootArm {
         lastArmElapsed.set(now)
         val token = android.os.Binder.clearCallingIdentity()
         try {
-            val intent = Intent().setClassName(TARGET_PACKAGE, SERVICE_CLASS)
-                .setAction(CarPlayConsts.ACTION_CONNECT)
-                // Boot: HostRuntime is started inside FGS; trampoline Activity often hits BAL.
-                .putExtra("launchHostTrampoline", false)
+            val intent = when (channel) {
+                EgressChannel.CHANNEL_AAP ->
+                    Intent().setClassName(TARGET_PACKAGE, AAP_SERVICE_CLASS)
+                        .setAction(AapConsts.ACTION_CONNECT)
+                else ->
+                    Intent().setClassName(TARGET_PACKAGE, SERVICE_CLASS)
+                        .setAction(CarPlayConsts.ACTION_CONNECT)
+                        // Boot: HostRuntime is started inside FGS; trampoline Activity often hits BAL.
+                        .putExtra("launchHostTrampoline", false)
+            }
             app.startForegroundService(intent)
-            log(TAG, "start FGS reason=$reason")
+            log(TAG, "start FGS reason=$reason channel=$channel")
         } catch (e: Throwable) {
             lastArmElapsed.set(0L)
             log(TAG, "start FGS failed reason=$reason retry=$retry", e)
@@ -192,31 +208,36 @@ object CarPlayBootArm {
         return null
     }
 
-    private fun isCarPlayChannelSelected(app: Context): Boolean {
-        // Primary: Binder-synced /data/system mirror (survives reboot).
-        when (EgressChannelMirror.read()) {
-            EgressChannel.CHANNEL_CARPLAY -> return true
-            EgressChannel.CHANNEL_AAP -> return false
+    /**
+     * The user's egress channel: Binder-synced mirror first (survives reboot),
+     * then the best-effort app file (often unreadable from uid 1000), then the
+     * default (AA installed → AAP, else CarPlay) — the same resolution order the
+     * app-side [EgressChannel] uses. Retired sentinels migrate to the default.
+     */
+    private fun resolveChannel(app: Context): Int {
+        when (val mirrored = EgressChannelMirror.read()) {
+            EgressChannel.CHANNEL_CARPLAY -> return EgressChannel.CHANNEL_CARPLAY
+            EgressChannel.CHANNEL_AAP -> return EgressChannel.CHANNEL_AAP
+            else -> {}
         }
-        // First boot / pre-mirror: best-effort app file (often unreadable from uid 1000).
-        when (readChannelFile()) {
+        when (val file = readChannelFile()) {
             EgressChannel.CHANNEL_CARPLAY -> {
                 EgressChannelMirror.write(EgressChannel.CHANNEL_CARPLAY)
-                return true
+                return EgressChannel.CHANNEL_CARPLAY
             }
             EgressChannel.CHANNEL_AAP -> {
                 EgressChannelMirror.write(EgressChannel.CHANNEL_AAP)
-                return false
+                return EgressChannel.CHANNEL_AAP
             }
             EgressChannel.CHANNEL_CARPLAY_USB, EgressChannel.CHANNEL_AA -> {
                 val fallback = EgressChannel.defaultChannel(app)
                 EgressChannelMirror.write(fallback)
-                return fallback == EgressChannel.CHANNEL_CARPLAY
+                return fallback
             }
+            null -> {}
         }
-        // No persisted choice yet: AA installed → AAP; else CarPlay.
         val def = EgressChannel.defaultChannel(app)
         EgressChannelMirror.write(def)
-        return def == EgressChannel.CHANNEL_CARPLAY
+        return def
     }
 }
