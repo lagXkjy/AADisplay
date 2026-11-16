@@ -6,9 +6,11 @@ import android.view.Surface
 /**
  * Protocol ↔ Host display boundary: GL compositor + split VirtualDisplays.
  *
- * AAP / CarPlay hold this interface only for boot / resize / encoder attach / stop.
- * Encoder lifecycle and NAL sinks stay in the protocol layer; touch stays on
- * [HostInputBridge]; PCM stays on [io.github.nitsuya.aa.display.media.pcm.AudioPullRing].
+ * This interface is only for **display** boot / resize / dpi / stop — the protocol owns
+ * the negotiate (size, insets, density, ownerKey). Turning the display into media bytes
+ * does **not** happen here: take [io.github.nitsuya.aa.display.media.EgressMediaSource]
+ * (AVC sink + raw PCM) instead — encoder lifecycle, GL attach / Canvas-tee fallback,
+ * rebind retries and the capture rings all stay inside that facade.
  *
  * [media.host] must not import `carplay` / `aap` — protocol-specific side effects go
  * through [HostSessionHooks].
@@ -36,10 +38,8 @@ data class HostBootParams(
 )
 
 class HostSessionHooks(
-    /** Fired whenever GL is (re)bound — CarPlay attaches session / wheel Recents. */
-    val onCompositorReady: ((HostGlCompositor) -> Unit)? = null,
-    /** Fired at the start of [HostDisplaySession.stop] — CarPlay clears GL attach. */
-    val onStopping: (() -> Unit)? = null,
+    /** Fired whenever the GL compositor is (re)booted — CarPlay wires wheel Recents. */
+    val onCompositorReady: (() -> Unit)? = null,
     /** After VD ready; [create] true means a fresh split display. */
     val onDisplayAvailable: ((displayId: Int, create: Boolean) -> Unit)? = null,
     val logTag: String = HostEncodeConsts.TAG,
@@ -69,8 +69,31 @@ interface HostDisplaySession {
 
     fun updateDensityDpi(dpi: Int)
 
-    /** Transitional escape for CarPlay tee / rate callbacks — do not spread further. */
-    fun compositorOrNull(): HostGlCompositor?
+    // ---- GL feed hooks for [io.github.nitsuya.aa.display.media.EgressVideoFeed]. ----
+    // The compositor type stays in media.host: the facade only binds / unbinds an encoder
+    // Surface and reads neutral feed state. Protocols must not reach these through
+    // a compositor reference.
+
+    /**
+     * Is the GL compositor ready to bind an encoder Surface? Waits at most [waitMs] for a
+     * boot that is already in flight (never boots the Host itself — the size/insets are
+     * protocol knowledge). Never blocks on the main looper: a boot queued behind the
+     * caller cannot run, so [GlFeedListener.onGlAvailable] covers the late case.
+     */
+    fun awaitCompositor(waitMs: Long): Boolean
+
+    fun isEncoderBound(): Boolean
+
+    fun detachEncoder()
+
+    /** GL pump self-caps on slow content (not a link fault) — supply-rate hysteresis input. */
+    fun isContentLimited(): Boolean
+
+    /** (targetFps, actualFps) every 10 s, from whichever producer owns the Surface. */
+    fun setGlRateReport(report: ((Int, Float) -> Unit)?)
+
+    /** Host GL booted / torn down; the facade rebinds (fresh Surface) or falls back. */
+    fun setGlFeedListener(listener: GlFeedListener?)
 
     fun stop(ownerKey: String, reason: String)
 
@@ -83,4 +106,11 @@ interface HostDisplaySession {
 
 object HostDisplaySessions {
     val shared: HostDisplaySession = DefaultHostDisplaySession()
+}
+
+/** Host GL availability edge for the media facade (late boot after SETUP / teardown). */
+interface GlFeedListener {
+    fun onGlAvailable()
+
+    fun onGlGone()
 }

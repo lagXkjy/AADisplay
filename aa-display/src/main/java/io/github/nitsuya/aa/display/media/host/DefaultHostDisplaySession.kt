@@ -3,6 +3,7 @@ package io.github.nitsuya.aa.display.media.host
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.Surface
@@ -44,6 +45,13 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
 
     @Volatile
     private var activeHooks: HostSessionHooks = HostSessionHooks()
+
+    /** Media facade rate report + GL availability edge (set once by EgressVideoFeed). */
+    @Volatile
+    private var glRateReport: ((Int, Float) -> Unit)? = null
+
+    @Volatile
+    private var glFeedListener: GlFeedListener? = null
 
     @Volatile
     private var pendingCreateW = 0
@@ -93,7 +101,38 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
 
     override fun isRunning(): Boolean = compositor != null && started.get()
 
-    override fun compositorOrNull(): HostGlCompositor? = compositor
+    override fun setGlRateReport(report: ((Int, Float) -> Unit)?) {
+        glRateReport = report
+        compositor?.onRateReport = { target, actual -> report?.invoke(target, actual) }
+    }
+
+    override fun setGlFeedListener(listener: GlFeedListener?) {
+        glFeedListener = listener
+    }
+
+    override fun awaitCompositor(waitMs: Long): Boolean {
+        if (compositor != null) return true
+        // Off-main only: a boot queued behind us on the main looper cannot run, so waiting
+        // there would stall the pump and still come back empty.
+        if (waitMs <= 0L || Looper.myLooper() == Looper.getMainLooper()) return false
+        val deadline = SystemClock.uptimeMillis() + waitMs
+        while (compositor == null && SystemClock.uptimeMillis() < deadline) {
+            try {
+                Thread.sleep(GL_AWAIT_POLL_MS)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        return compositor != null
+    }
+
+    override fun isEncoderBound(): Boolean = compositor?.isEncoderAttached() == true
+
+    override fun detachEncoder() {
+        compositor?.detachEncoder()
+    }
+
+    override fun isContentLimited(): Boolean = compositor?.isContentLimited() == true
 
     override fun releaseOrphansIfIdle(ownerKey: String, reason: String) {
         if (isRunning()) return
@@ -118,7 +157,7 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
         activeHooks = params.hooks
         activeOwnerKey = params.ownerKey
         if (isRunning()) {
-            compositor?.let { params.hooks.onCompositorReady?.invoke(it) }
+            params.hooks.onCompositorReady?.invoke()
             return true
         }
         val app = context.applicationContext
@@ -152,7 +191,7 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
             activeHooks = params.hooks
             activeOwnerKey = params.ownerKey
             if (isRunning()) {
-                compositor?.let { params.hooks.onCompositorReady?.invoke(it) }
+                params.hooks.onCompositorReady?.invoke()
                 return
             }
             if (started.get() && compositor == null) {
@@ -160,7 +199,7 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
                 return
             }
             if (!started.compareAndSet(false, true)) {
-                compositor?.let { params.hooks.onCompositorReady?.invoke(it) }
+                params.hooks.onCompositorReady?.invoke()
                 return
             }
             appContext = app
@@ -213,6 +252,7 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
                 return
             }
             compositor = gl
+            gl.onRateReport = { target, actual -> glRateReport?.invoke(target, actual) }
             primarySurface = primary
             secondarySurface = secondary
             HostInputBridge.shellWidthPx = contentW
@@ -227,7 +267,8 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
             syncGlBuffers(gl, bootRatio, contentW, contentH, dpi, fs)
             HostImeChip.bind(app)
             gl.bindHidCursorDrawable(app)
-            params.hooks.onCompositorReady?.invoke(gl)
+            params.hooks.onCompositorReady?.invoke()
+            glFeedListener?.onGlAvailable()
             pendingCreateW = contentW
             pendingCreateH = contentH
             pendingCreateDpi = dpi
@@ -460,7 +501,6 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
             mainHandler.removeCallbacks(vdCreateRetryRunnable)
             mainHandler.removeCallbacks(syncLayoutRunnable)
             vdCreateRetries = 0
-            runCatching { activeHooks.onStopping?.invoke() }
             val destroyShared = ownerKey.isEmpty() ||
                 !ProjectionSessionGate.isOwnedByOther(ownerKey)
             if (destroyShared) {
@@ -479,6 +519,7 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
             } catch (_: Throwable) {
             }
             compositor = null
+            glFeedListener?.onGlGone()
             primarySurface = null
             secondarySurface = null
             displayId = Display.INVALID_DISPLAY
@@ -515,5 +556,7 @@ internal class DefaultHostDisplaySession : HostDisplaySession {
     private companion object {
         const val VD_CREATE_RETRY_MS = 500L
         const val VD_CREATE_RETRY_MAX = 12
+        /** Poll cadence while the media facade waits for an in-flight GL boot. */
+        const val GL_AWAIT_POLL_MS = 50L
     }
 }

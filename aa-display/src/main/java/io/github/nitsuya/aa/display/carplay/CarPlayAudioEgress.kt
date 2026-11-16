@@ -7,7 +7,9 @@ import io.github.nitsuya.aa.display.CoreApi
 import io.github.nitsuya.aa.display.carplay.protocol.BinaryPlist
 import io.github.nitsuya.aa.display.carplay.protocol.HkdfSha512
 import io.github.nitsuya.aa.display.carplay.protocol.RtspMessage
-import io.github.nitsuya.aa.display.media.pcm.AudioPullRing
+import io.github.nitsuya.aa.display.media.EgressMediaSource
+import io.github.nitsuya.aa.display.media.pcm.PcmKind
+import io.github.nitsuya.aa.display.media.pcm.PcmLatency
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -30,9 +32,10 @@ import kotlin.concurrent.thread
  * Wire: UDP datagram = 12-byte RTP + ChaCha20-Poly1305 ciphertext+tag + 8-byte LE nonce;
  * AAD = RTP bytes 4..12 (timestamp+SSRC). LPCM samples are big-endian on the wire.
  *
- * Content from system_server [io.github.nitsuya.aa.display.xposed.audio.SystemAudioCapture]
- * via [CoreApi.pullCarPlayAudio] (media) / [CoreApi.pullCarPlaySpeechAudio] (nav/speech).
- * Rings are exclusive — never feed the same PCM to both. Gaps send silence.
+ * PCM comes from the media facade ([EgressMediaSource.openPcm]) — i.e. **raw s16**, before
+ * any RTP / ChaCha. The facade owns the capture pull + drop-to-live ring; RTP packaging,
+ * key derivation and pacing stay here. Streams are exclusive — never feed the same PCM to
+ * both media and speech. Gaps send silence.
  */
 class CarPlayAudioEgress(
     private val host: InetAddress,
@@ -48,16 +51,15 @@ class CarPlayAudioEgress(
     private var txSocket: DatagramSocket? = null
 
     /**
-     * App-local drop-to-live ring in front of the system capture ring: the puller
-     * keeps the Binder round trips off the RTP pacing thread.
+     * 门面的 PCM 流：到手就是**原始 s16 PCM**（未打包 / 未加密）。门面里的 puller 线程
+     * 把 Binder 往返挪出 RTP 节奏线程；RTP + ChaCha seal 是本类的事。
      */
-    private val bytesPerMs = (profile.sampleRate * profile.channels * 2L / 1000L).toInt()
-    private val ring = AudioPullRing(
+    private val pcm = EgressMediaSource.openPcm(
+        profile.kind,
         "cp-${profile.label}",
-        capacityBytes = bytesPerMs * 600,
-        highWatermarkBytes = bytesPerMs * 300,
-        lowWatermarkBytes = bytesPerMs * 50,
-    ) { profile.pull(it) }
+        PcmLatency.LOOSE,
+    )
+    private val bytesPerMs = pcm.bytesPerMs
 
     val isRunning: Boolean
         get() = running.get()
@@ -73,7 +75,7 @@ class CarPlayAudioEgress(
         } catch (e: Throwable) {
             Log.w(CarPlayConsts.TAG, "setCarPlayAudioEgressEnabled(true) failed — silence expected", e)
         }
-        ring.start()
+        pcm.start()
         worker = thread(name = "carplay-audio-tx-${profile.label}", isDaemon = true) { pump() }
         Log.i(
             CarPlayConsts.TAG,
@@ -90,7 +92,7 @@ class CarPlayAudioEgress(
         } catch (_: Throwable) {
         }
         txSocket = null
-        ring.stop()
+        pcm.stop()
         worker?.interrupt()
         worker = null
         activeEgresses.decrementAndGet()
@@ -137,7 +139,7 @@ class CarPlayAudioEgress(
         // Session-live arms capture before RTSP audio SETUP; the ring fills to LIVE_*
         // while phone mute is already on. Flush that pre-TX backlog so DiPlay does not
         // start ~100–200ms behind the phone tap.
-        val flushed = ring.flushUpstream()
+        val flushed = pcm.flushPreTx()
         if (flushed > 0) {
             Log.i(
                 CarPlayConsts.TAG,
@@ -179,7 +181,7 @@ class CarPlayAudioEgress(
                             "behindMs=${-sleepNs / 1_000_000L} " +
                             "packet=$packets pulled=${pulledTotal / 1024}KB",
                     )
-                    ring.clear()
+                    pcm.clear()
                     nextPacketAt = System.nanoTime()
                 } else if (sleepNs < -intervalNs) {
                     // 1–3 packets late (GL / video-encode / TCP burst in this process):
@@ -203,7 +205,7 @@ class CarPlayAudioEgress(
                 rtpTimestamp = (rtpTimestamp + framesPerPacket) and 0x7fffffff
                 Arrays.fill(payload, 0.toByte())
                 val n = try {
-                    ring.readInto(payload, 20)
+                    pcm.readInto(payload, 20)
                 } catch (e: Throwable) {
                     if (!pullFailLogged) {
                         pullFailLogged = true
@@ -233,7 +235,7 @@ class CarPlayAudioEgress(
                     Log.i(
                         CarPlayConsts.TAG,
                         "CarPlay ${profile.label} audio short read deficit=${deficitMs}ms " +
-                            "avail=${ring.availableBytes}B ringDrop=${ring.droppedBytes}B " +
+                            "avail=${pcm.availableBytes}B ringDrop=${pcm.droppedBytes}B " +
                             "pulled=${pulledTotal / 1024}KB",
                     )
                 }
@@ -275,7 +277,7 @@ class CarPlayAudioEgress(
                         "CarPlay ${profile.label} audio packet=$packets bytes=${datagram.size} " +
                             "ts=$timestamp clockMs=${MediaClock.videoTimestampNs() / 1_000_000L} " +
                             "pulled=${pulledTotal / 1024}KB " +
-                            "avail=${ring.availableBytes}B ringDrop=${ring.droppedBytes}B",
+                            "avail=${pcm.availableBytes}B ringDrop=${pcm.droppedBytes}B",
                     )
                 }
                 nextPacketAt += intervalNs
@@ -290,7 +292,7 @@ class CarPlayAudioEgress(
                     val settleEnd = System.nanoTime() + HU_SETTLE_MS * 1_000_000L
                     while (running.get() && System.nanoTime() < settleEnd) {
                         try {
-                            ring.readInto(payload, 20)
+                            pcm.readInto(payload, 20)
                         } catch (_: Throwable) {
                         }
                         Thread.sleep(PACKET_INTERVAL_MS)
@@ -317,7 +319,8 @@ class CarPlayAudioEgress(
     }
 
     /**
-     * Stream geometry + pull + SETUP bits for media vs speech.
+     * SETUP bits + which facade PCM stream to read (sampleRate / channels are the wire
+     * declaration and must agree with what the facade serves for [kind]).
      */
     class Profile(
         val label: String,
@@ -326,7 +329,7 @@ class CarPlayAudioEgress(
         val sampleRate: Int,
         val channels: Int,
         val ssrc: Int,
-        val pull: (Int) -> ByteArray,
+        val kind: PcmKind,
     )
 
     companion object {
@@ -355,7 +358,7 @@ class CarPlayAudioEgress(
             sampleRate = 48_000,
             channels = 2,
             ssrc = 0xAAD15A01.toInt(),
-            pull = { max -> CoreApi.pullCarPlayAudio(max) },
+            kind = PcmKind.MEDIA,
         )
 
         val SPEECH = Profile(
@@ -365,7 +368,7 @@ class CarPlayAudioEgress(
             sampleRate = 16_000,
             channels = 1,
             ssrc = 0xAAD15A02.toInt(),
-            pull = { max -> CoreApi.pullCarPlaySpeechAudio(max) },
+            kind = PcmKind.SPEECH,
         )
 
         /**

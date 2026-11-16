@@ -232,7 +232,7 @@ Keep-awake 硬规则：
 | 仪表 | `getClusterArtJpeg` | 封面（system 内存/盘缓存；SELinux 不开放 `/data/system`） |
 | DPI | `setVdDensityDpi` / `getVdDensityDpi` / `getEffectiveVdDensityDpi` | 状态页设置 + Host 上报（`DisplayDpiStore`） |
 | CarPlay 会话 | `reportCarPlaySessionLive` **oneway** / `isCarPlaySessionLive` | AAP / CarPlay live 位 → Delay Destroy 挂起 + ProcessBoost + 音频 arm |
-| CarPlay 音频 | `setCarPlayAudioEgressEnabled` / `pullCarPlayAudio` / `pullCarPlaySpeechAudio` / `isCarPlaySpeechCaptureReady` | 采集启停 / PCM 拉取（`AudioPullRing`） |
+| CarPlay 音频 | `setCarPlayAudioEgressEnabled` / `pullCarPlayAudio` / `pullCarPlaySpeechAudio` / `isCarPlaySpeechCaptureReady` | 采集启停 / PCM 拉取（只经门面 `media/pcm`：`PcmStream` + `AudioPullRing`） |
 | 联网 | `setWifiEnabled` / `localWifiMac` / `localBluetoothMac` / `prepareCarPlayHeadUnit` / `armBluetoothDiscoverable` / `armCarAccessoryWifi` / `preferCellularOverUnvalidatedWifi` | 无线 CarPlay 建连所需 system 权限（见 [CARPLAY_WIFI_CELLULAR.md](CARPLAY_WIFI_CELLULAR.md)） |
 | 出口 | `reportEgressChannel` **oneway** | 镜像 `/data/system/aadisplay_egress_channel` 供 `CarPlayBootArm` |
 | 其它 | `setThreadRealtimeBoost` **oneway** | AAP USB drain/reader/writer CFS −19 |
@@ -469,15 +469,18 @@ flowchart TB
 ```
 CarPlay Host（唯一 CP 出画路径，GPU 零拷贝）:
   VD → SurfaceTexture(OES) → HostGlCompositor（GLES 双窗+分隔条 @供给 fps）
-    → MediaCodec createInputSurface → ScreenStreamEgress → 车机
+    → MediaCodec createInputSurface（在门面 EgressVideoFeed 内）
+    → 原始 AVC AU → AvcSink（CarPlaySourceSession）→ ScreenStreamEgress（RTP+ChaCha）→ 车机
 
-临时回退（Host Runtime 未就绪）:
+临时回退（Host Runtime 未就绪，也在门面内）:
   FrameEgressTee 测试图案 → 同上编码器（`prepareMediaPipeline` 在 AirPlay dial / SETUP 时武装 Host；空闲 AutoArm 仅 BT+RTSP listen）
 ```
 
+- **取画只有一个门：`media/EgressMediaSource.video`（`EgressVideoFeed`）**。编码器 Surface 生命周期、GL attach（含三星 fresh Surface 规则）、tee 回退与重挂重试、供给帧率上报都在门面里；协议只递 `AvcSink` + 尺寸/帧率 + 线路事实（`canRecaptureCodec` / `rearmDisplay` / `onRateReport`），拿到的 AU 未加线路头、未加密，要转码/二次编码就在 sink 之外做。
+
 - SETUP `type=110` 后连 `dataPort`；密钥 = HKDF(pairVerify.shared, `DataStream-Salt{id}`, …)。
-- 帧率状态机在 `CarPlaySourceSession`（60↔30）；**不重发 SETUP**。DiPlay 解码帧率自持，车机需设 60fps。
-- **出画互斥**：`EgressChannel` AA XOR CarPlay；无 AA 壳双通道 tee。GL/VD 由 `HostDisplaySession`（经 `CarPlayHostBoot`，FGS 拥有）在 `prepareMediaPipeline` 时武装（非开机空转）；`CarPlayHostActivity` 仅可选 trampoline。日志 `feed=gl-compositor`（正常）/ `feed=tee-canvas`（仅 Host 未挂上时）；`HostGlCompositor rate ~XXfps`（仅 encoder attach 后）。
+- 帧率状态机在 `CarPlaySourceSession`（60↔30；判据取门面的 `frameDrops()` / `contentLimited()` / `currentFps()`，改档调 `feed.setSupplyFps`）；**不重发 SETUP**。DiPlay 解码帧率自持，车机需设 60fps。
+- **出画互斥**：`EgressChannel` AA XOR CarPlay；无 AA 壳双通道 tee。GL/VD 由 `HostDisplaySession`（经 `CarPlayHostBoot`，FGS 拥有）在 `prepareMediaPipeline` 时武装（非开机空转）；`CarPlayHostActivity` 仅可选 trampoline。日志 `video feed=gl-compositor`（正常）/ `video feed=tee-canvas`（仅 Host 未挂上时）；`HostGlCompositor rate ~XXfps`（仅 encoder attach 后）。
 
 **音频（media ⊕ speech，互斥内容）**
 
@@ -487,10 +490,10 @@ USAGE_MEDIA/GAME/UNKNOWN/NOTIFICATION*/ALARM/ACCESSIBILITY/VOICE_COMMUNICATION*/
      1) AudioPolicy RENDER|LOOP_BACK → REMOTE_SUBMIX（真改道，不 mute；含通话下行/铃声）
      2) PlaybackCapture + MediaProjection（采不到通话 usage）
      3) REMOTE_SUBMIX AudioRecord（回退）
-  → pullCarPlayAudio → egress media（SETUP audioType=media 0x8000 / 奥迪 type-102 AAC）
+  → pullCarPlayAudio → 门面 PcmStream(MEDIA) → egress media（SETUP audioType=media 0x8000 / 奥迪 type-102 AAC）
 USAGE_ASSISTANCE_NAVIGATION_GUIDANCE / ASSISTANT / SONIFICATION
   → speech ring（16k mono；AudioPolicy RENDER|LOOP_BACK→REMOTE_SUBMIX；与 media 同 policy 或单独）
-  → pullCarPlaySpeechAudio → egress speech（SETUP audioType=speech 0x10；MIB3 不开）
+  → pullCarPlaySpeechAudio → 门面 PcmStream(SPEECH) → egress speech（SETUP audioType=speech 0x10；MIB3 不开）
 ```
 
 - 奥迪 MIB3：只开 type-102 AAC-LC media（`CarPlayAacAudioEgress`），不开 speech PCM（奥迪混音器会静音）→ 通话/铃声走 media mix。
@@ -523,9 +526,9 @@ ClusterLyricMirror（system_server）
 | 会话编排 | `carplay/CarPlaySourceSession.kt` |
 | 发现 / 链路 | `CarPlayBonjour`、`CarPlayBluetoothLink`（RFCOMM dial+listen）、`CarPlayRtspSession` |
 | iAP2 | `protocol/Iap2Framing` + `Iap2Csm` + `Iap2Session`：detect → Link Sync → Ident → Auth(`AA00…05`) → WiFi/`4300`→`4301`；`CarPlayWifiHandoff` 尝试加热点 |
-| 编码 / Host | `media/host`：`HostVideoEncoder`（60fps；1280×720 时 `bitrateFor` 落在 8 Mbit 下限；Surface 优先；`ENCODE_*`=1280×720；`KEY_LOW_LATENCY`/`CAPTURE_RATE`/`REPEAT_PREVIOUS_FRAME_AFTER`=一帧间隔（旧 16µs 单位 bug 已修，供给抖动不再以 drain 速度灌复读帧）；High + `I_FRAME_INTERVAL_SEC=1`；drain 缓冲池化（codec-config 除外）、`setBitrate` 热改）、Host：`HostGlCompositor`（VD→OES→GLES→encoder @60；`media/host/gles/*`；**静态帧跳过**：无新帧 + `ChromeKey`/布局未变 → 跳过重绘 + swap，C2 复读帧保持线路节拍，rate 计入 delivered；AAP bridge 包装缓冲池化）、Host 未就绪临时：`FrameEgressTee` 测试图案；线缆：`ScreenStreamEgress` 同步 TCP + 每帧 flush（异步合并 flush 会灌爆 DiPlay） |
+| 编码 / Host | 门面 `media/EgressVideoFeed`（唯一持 `HostVideoEncoder` + GL attach / tee 回退 / 重挂重试；日志 `video feed=…`；AAP `testPatternFallback=false`，CarPlay 允许 tee + `rearmDisplay` 自愈）、`media/host`：`HostVideoEncoder`（60fps；1280×720 时 `bitrateFor` 落在 8 Mbit 下限；Surface 优先；`ENCODE_*`=1280×720；`KEY_LOW_LATENCY`/`CAPTURE_RATE`/`REPEAT_PREVIOUS_FRAME_AFTER`=一帧间隔（旧 16µs 单位 bug 已修，供给抖动不再以 drain 速度灌复读帧）；High + `I_FRAME_INTERVAL_SEC=1`；drain 缓冲池化（codec-config 除外）、`setBitrate` 热改）、Host：`HostGlCompositor`（VD→OES→GLES→encoder @60；`media/host/gles/*`；**静态帧跳过**：无新帧 + `ChromeKey`/布局未变 → 跳过重绘 + swap，C2 复读帧保持线路节拍，rate 计入 delivered；AAP bridge 包装缓冲池化）、Host 未就绪临时：`FrameEgressTee` 测试图案；线缆：`ScreenStreamEgress` 同步 TCP + 每帧 flush（异步合并 flush 会灌爆 DiPlay） |
 | 帧率自适应 | `CarPlaySourceSession`：8×10s 劣化（<50% 或丢帧 >15%）60→30，6×10s 良好 30→60；不重发 SETUP（DiPlay 忽略 fps，**车机需 设置→显示→帧率=60**）。AAP：`AapSourceSession` 观测 aare `ackLatencyMs`/`sendLatencyMs`/`congestionDrops`（3s 窗，2 窗拥塞降 ×2/3、下限 CSM 基准/2 ≥2M；3 窗干净回升）——码率 `setParameters` 热改，不重建编码器 |
-| 音频出站 | system_server `SystemAudioCapture`（media：优先 AudioPolicy RENDER\|LOOP_BACK→REMOTE_SUBMIX，覆盖娱乐+通知+闹钟+**通话下行/铃声**；否则 PlaybackCapture（无通话）→ REMOTE_SUBMIX；speech：nav/assistant 同 RENDER，失败静音；mute 仅 playback-capture（含 VOICE_CALL/RING）；5min 看门狗）。奥迪 MIB3：仅 type-102 AAC media（通话也走 media）。其它：type-100 media + 条件 speech。无车机麦上行。App 侧 `media/pcm/AudioPullRing`：puller 线程粗粒度拉取进本地 drop-to-live 环（水位 300ms/50ms），AAC / CarPlay PCM / AAP PCM 泵只读本地环——Binder 往返移出节奏关键路径；pre-TX flush / 迟到 drop 经 `flushUpstream()`。**音频线程 `URGENT_AUDIO`**（puller / 泵 / system reader——治随机短断的负载抢占）；**短断诊断三标记**：AAP 泵 short-read deficit 日志（本地环饿、2s 节流）、周期日志带 `avail=/ringDrop=`、`AapSession.writeLoop` 音频帧排队 >100ms 告警（单 TCP 被视频阻塞写拖住 = 链路侧）；车侧 `underflow=`（0x800B）/`droppedChunks`（ack 窗满） |
+| 音频出站 | system_server `SystemAudioCapture`（media：优先 AudioPolicy RENDER\|LOOP_BACK→REMOTE_SUBMIX，覆盖娱乐+通知+闹钟+**通话下行/铃声**；否则 PlaybackCapture（无通话）→ REMOTE_SUBMIX；speech：nav/assistant 同 RENDER，失败静音；mute 仅 playback-capture（含 VOICE_CALL/RING）；5min 看门狗）。奥迪 MIB3：仅 type-102 AAC media（通话也走 media）。其它：type-100 media + 条件 speech。无车机麦上行。App 侧取声只有一个门：`EgressMediaSource.openPcm` → `media/pcm/PcmStream`（内含 `AudioPullRing`），给上层的永远是**原始 s16 PCM**，RTP / AAC 二次编码 / ChaCha 都在协议侧。puller 线程粗粒度拉取进本地 drop-to-live 环（水位按出口：AAP `PcmLatency.TIGHT` 100ms/20ms，CarPlay `LOOSE` 300ms/50ms），各泵只读本地环——Binder 往返移出节奏关键路径；pre-TX 排空经 `flushPreTx()`；只侦测不节奏的取用走 `drainUpstream()`。**音频线程 `URGENT_AUDIO`**（puller / 泵 / system reader——治随机短断的负载抢占）；**短断诊断三标记**：AAP 泵 short-read deficit 日志（本地环饿、2s 节流）、周期日志带 `avail=/ringDrop=`、`AapSession.writeLoop` 音频帧排队 >100ms 告警（单 TCP 被视频阻塞写拖住 = 链路侧）；车侧 `underflow=`（0x800B）/`droppedChunks`（ack 窗满） |
 | NowPlaying | `CarPlayNowPlaying.kt`（观察 `ClusterLyricStore`/`ClusterArtStore` Settings.Global → iAP2 `0x5001` 增量：title=当前歌词行（仪表 8s 字幕）、artist/album/source/duration/elapsed 1s tick；封面走 iAP2 v2 文件传输会话 12：SETUP→START→DATA(FLAG_LAST)→SUCCESS，≤2MiB，`CoreApi.getClusterArtJpeg` 取字节） |
 | iAP2 扩展 | `Iap2Session`：`0x5000` 订阅接收、`sendNowPlaying`、会话 12 路由 + 发送窗口流控（对端 maxOutgoing 累积 ACK，队列封顶）；`Iap2Framing` LSP 含 `(0x0C, kind 1, ver 2)` |
 | 方向盘 | event 通道 HID → `CarPlayWheelController`（与 AA 同 UX）：短按切歌 `pressKey`；**长按右/下一曲=`swapSplitPanes`**；**长按左/上一曲=Recents**；滚轮 `scrollPane`。MIB3 物理右常报 HID PREV → `invertMediaLeftRight` 对调后再按 AA 语义处理 |
@@ -541,14 +544,17 @@ ClusterLyricMirror（system_server）
 
 目标：视频 Host + PCM 拉取在中性 `media/` 底层黑盒；协议（`carplay/` / `aap/`）在上层只消费；`ui/aa/split` 不 import 协议细节；共享 `egress/` 中性层（`EgressChannel` 通道选择 / `ProjectionSessionGate` 会话门控 / `ProjectionEgress` 后端注册表 + `ChannelOrchestrator` 切换）与 `CoreApi`。
 
-协议经 **`HostDisplaySession`**（`media/host`）消费 GL / 双 VD 编排（`ensureStarted` / `resizeShell` / `attachEncoder` / `stop`）；`CarPlayHostBoot` / `AapDisplayBridge` 只做协议侧 hooks 与编码器适配，不重复 Host 编排。
+协议经 **`HostDisplaySession`**（`media/host`）消费 GL / 双 VD **显示**编排（`ensureStartedSync` / `resizeShell` / `applyConfiguredDpi` / `stop`）；`CarPlayHostBoot` / `AapDisplayBridge` 只做协议侧 hooks 与协商参数。
+
+协议**取数**（画面 / 声音）只经 **`EgressMediaSource`**（`media` 根）：`video`（`EgressVideoFeed`，进程单例：`arm(sink, w, h, fps, policy)` / `setSupplyFps` / `requestKeyFrame` / `setBitrate` / `frameDrops` / `disarm`）与 `openPcm(kind, label, latency)`。编码器、GL 合成器、`AudioPullRing`、`CoreApi.pullCarPlay*Audio` 一律不出门面。
 
 ```
 ui/aa/split/     → CoreApi                              （分屏真源）
+media/ (根)      → media.host + media.pcm                （EgressMediaSource 门面：AVC sink + 原始 PCM）
 media/host/      → CoreApi + ui.aa.split + util（非协议） （HostDisplaySession + GL/AVC/chrome）
-media/pcm/       → （仅环缓冲；pull 经调用方注入）
-aap/             → CoreApi + media.host + media.pcm
-carplay/         → CoreApi + media.host + media.pcm + egress/ + Cluster*（读）
+media/pcm/       → CoreApi pull（仅 PcmStreams/AudioPullRing）
+aap/             → CoreApi + media.EgressMediaSource + media.host(显示) + egress/
+carplay/         → CoreApi + media.EgressMediaSource + media.host(显示) + egress/ + Cluster*（读）
 egress/          → 协议包仅经 ProjectionEgressRegistry（中性层，不 import 协议细节）
 xposed/carplay/  → 仅 system_server 能力，经 ICoreManager 门控
 ```
@@ -556,7 +562,7 @@ xposed/carplay/  → 仅 system_server 能力，经 ICoreManager 门控
 | 允许共享 | 禁止 |
 |----------|------|
 | `CoreApi` / 双 VD / `SplitPane` / `LastSplitStore` / `ClusterLyricStore`（读） | 把 iAP2/RTSP/加密搬进 system_server |
-| `media/host` / `media/pcm`（AAP 与 CarPlay 共用） | `media` import `carplay` / `aap` |
+| `media` 取数门面 `EgressMediaSource`（`video` AVC sink + `openPcm` 原始 PCM；AAP 与 CarPlay 共用）；显示编排 `media/host` / `HostDisplaySession` | `media` import `carplay` / `aap`；协议自己 new `HostVideoEncoder` / `AudioPullRing` 或调 `CoreApi.pullCarPlay*Audio` |
 | `egress/ProjectionSessionGate` / `egress/EgressChannel` / `egress/ProjectionEgress` | 恢复 gearhead DexKit / Car SDK 壳 |
 | `egress/` 中性层不 import 协议包（`ChannelOrchestrator` 仅经 `ProjectionEgress` 注册表） | 协议包之间互相 import 通道/编排细节 |
 | AIDL `reportCarPlaySessionLive` 等（名称冻结，ordinal 稳定） | 新增 gearhead 进程钩子 |
@@ -593,7 +599,7 @@ xposed/carplay/  → 仅 system_server 能力，经 ICoreManager 门控
   → AapSourceSession：无线 BT bootstrap / USB AOA
   → TLS + ServiceDiscovery
   → VideoChannel.onVideoStart
-  → AapDisplayBridge：HostDisplaySession + HostVideoEncoder
+  → AapDisplayBridge：HostDisplaySession（显示） + EgressMediaSource.video（AVC sink）
   → CoreApi.onCreateSplitDisplay + setPaneSurface + LastSplitStore restore
   → ProjectionSessionGate.setCarPlayLive(true) + reportCarPlaySessionLive(true)
        （Delay Destroy 挂起、ProcessBoost、AudioCapture arm）

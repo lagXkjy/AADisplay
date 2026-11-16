@@ -6,18 +6,21 @@ import android.os.Looper
 import android.util.Log
 import io.github.nitsuya.aa.display.CoreApi
 import io.github.nitsuya.aa.display.egress.ProjectionSessionGate
+import io.github.nitsuya.aa.display.media.AvcSink
+import io.github.nitsuya.aa.display.media.EgressMediaSource
+import io.github.nitsuya.aa.display.media.VideoFeedPolicy
 import io.github.nitsuya.aa.display.media.host.HostBootParams
 import io.github.nitsuya.aa.display.media.host.HostDisplaySessions
 import io.github.nitsuya.aa.display.media.host.HostEncodeConsts
 import io.github.nitsuya.aa.display.media.host.HostSessionHooks
-import io.github.nitsuya.aa.display.media.host.HostVideoEncoder
 import io.github.nitsuya.aa.display.ui.aa.split.SplitPane
 import io.github.nitsuya.aa.display.util.LastSplitStore
 import net.prototux.aare.aap.channels.VideoChannel
 
 /**
- * AAP protocol adapter: [HostVideoEncoder] → [VideoChannel].
- * GL / split VDs live in [HostDisplaySessions.shared].
+ * AAP protocol adapter: 门面给的原始 AVC → [VideoChannel].
+ * GL / split VDs live in [HostDisplaySessions.shared]; the encoder + GL attach live in
+ * [EgressMediaSource.video] — this class never touches them.
  */
 class AapDisplayBridge(
     private val context: Context,
@@ -25,6 +28,7 @@ class AapDisplayBridge(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val session = HostDisplaySessions.shared
+    private val feed = EgressMediaSource.video
 
     @Volatile
     private var video: VideoChannel? = null
@@ -36,14 +40,16 @@ class AapDisplayBridge(
     private var widthMargin = 0
     private var heightMargin = 0
 
-    private val encoder = HostVideoEncoder { bytes, ptsUs, key, config ->
-        val ch = video ?: return@HostVideoEncoder
+    /**
+     * 门面的画面出口：AVC access unit（未加 AAP 线路头）。aare 需要帧前 10 字节头room，
+     * 所以在这里复制进池化包装缓冲；wrapper 由 aare 回收后归还。
+     */
+    private val avcSink = AvcSink { bytes, ptsUs, key, config ->
+        val ch = video ?: return@AvcSink
         if (config) {
             ch.sendCodecConfig(bytes, 0, bytes.size)
-            return@HostVideoEncoder
+            return@AvcSink
         }
-        // VideoChannel needs 10 bytes of headroom before the NAL payload. The wrapper
-        // is pooled — aare returns it via the recycle callback after write / drop.
         val buf = acquireFrameBuf(bytes.size)
         System.arraycopy(bytes, 0, buf, 10, bytes.size)
         ch.sendFrame(buf, 10, bytes.size, ptsUs, key) { releaseFrameBuf(it) }
@@ -137,7 +143,7 @@ class AapDisplayBridge(
                 return@post
             }
             session.updateDensityDpi(dpi)
-            ensureEncoderAttached()
+            ensureFeedArmed()
             Log.i(
                 AapConsts.TAG,
                 "AapDisplayBridge content=${contentW}x$contentH inset=${insetX}x$insetY " +
@@ -147,15 +153,15 @@ class AapDisplayBridge(
     }
 
     fun requestKeyFrame() {
-        encoder.requestKeyFrame()
+        feed.requestKeyFrame()
     }
 
     /** CSM-derived bitrate for the current encode size/rate — adaptive ceiling. */
-    fun baseVideoBitrate(): Int = encoder.baseBitrate()
+    fun baseVideoBitrate(): Int = feed.baseBitrate()
 
-    /** Live [HostVideoEncoder.setBitrate] for the AAP adaptive controller. */
+    /** Live bitrate override for the AAP adaptive controller. */
     fun setVideoBitrate(bps: Int) {
-        main.post { encoder.setBitrate(bps) }
+        main.post { feed.setBitrate(bps) }
     }
 
     /**
@@ -179,13 +185,19 @@ class AapDisplayBridge(
         }
     }
 
-    private fun ensureEncoderAttached() {
-        if (!encoder.isRunningAt(width, height, fps) || !encoder.hasSurfaceInput()) {
-            encoder.start(width, height, fps)
-        }
-        val surface = encoder.inputSurfaceOrNull() ?: return
-        if (session.attachEncoder(surface, width, height, fps)) {
-            encoder.requestKeyFrame()
+    private fun ensureFeedArmed() {
+        if (feed.arm(
+                avcSink,
+                width,
+                height,
+                fps,
+                policy = VideoFeedPolicy(
+                    testPatternFallback = false,
+                    logTag = AapConsts.TAG,
+                ),
+            )
+        ) {
+            feed.requestKeyFrame()
         }
     }
 
@@ -213,7 +225,7 @@ class AapDisplayBridge(
     private fun tearDown() {
         Log.i(AapConsts.TAG, "AapDisplayBridge tearDown")
         video = null
+        feed.disarm("aap-bridge")
         session.stop(ProjectionSessionGate.OWNER_AAP, "aap-bridge")
-        encoder.stop()
     }
 }

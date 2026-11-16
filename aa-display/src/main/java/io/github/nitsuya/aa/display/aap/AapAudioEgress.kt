@@ -8,17 +8,20 @@ import android.os.SystemClock
 import android.util.Log
 import io.github.nitsuya.aa.display.CoreApi
 import io.github.nitsuya.aa.display.media.host.MediaClock
-import io.github.nitsuya.aa.display.media.pcm.AudioPullRing
+import io.github.nitsuya.aa.display.media.EgressMediaSource
+import io.github.nitsuya.aa.display.media.pcm.PcmKind
+import io.github.nitsuya.aa.display.media.pcm.PcmLatency
+import io.github.nitsuya.aa.display.media.pcm.PcmStream
 import net.prototux.aare.aap.channels.AudioChannel
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
  * AAP PCM audio egress: reuses system_server [SystemAudioCapture] rings via
- * [CoreApi.pullCarPlayAudio] / [CoreApi.pullCarPlaySpeechAudio], pumps into HU
+ * the media facade raw PCM streams ([EgressMediaSource.openPcm]), pumps into HU
  * [AudioChannel] sinks. No RTP / ChaCha — protocol is AAP only.
  *
- * Media (48 kHz stereo) and guidance/system (16 kHz mono) never share the same ring.
+ * Media (48 kHz stereo) and guidance/system (16 kHz mono) never share the same stream.
  * Per HUIG: wait for audio-focus grant before MEDIA TX; [LOSS_TRANSIENT_CAN_DUCK] keeps MEDIA.
  */
 class AapAudioEgress {
@@ -61,7 +64,7 @@ class AapAudioEgress {
                     Log.w(
                         AapConsts.TAG,
                         "AapAudioEgress skip MEDIA cfg=${cfg.samplingRate}/${cfg.numberOfChannels}/" +
-                            "${cfg.numberOfBits} (need ${MEDIA_RATE}/${MEDIA_CH}/${BITS})",
+                            "${cfg.numberOfBits} (need ${MEDIA.pcm.sampleRate}/${MEDIA.pcm.channels}/${BITS})",
                     )
                     return
                 }
@@ -77,7 +80,7 @@ class AapAudioEgress {
                         AapConsts.TAG,
                         "AapAudioEgress skip ${channel.streamType} cfg=${cfg.samplingRate}/" +
                             "${cfg.numberOfChannels}/${cfg.numberOfBits} " +
-                            "(need ${GUIDANCE_RATE}/${GUIDANCE_CH}/${BITS})",
+                            "(need ${GUIDANCE.pcm.sampleRate}/${GUIDANCE.pcm.channels}/${BITS})",
                     )
                     return
                 }
@@ -132,14 +135,14 @@ class AapAudioEgress {
             ufWindowCount = 0
             Triple(n, spanMs, gapMs)
         } ?: return
-        val ring = (if (media) MEDIA else GUIDANCE).ring
+        val pcm = (if (media) MEDIA else GUIDANCE).pcm
         Log.w(
             AapConsts.TAG,
             "AapAudio ${if (media) "media" else "guidance"} HU UNDERFLOW n=${burst.first} " +
                 "span=${burst.second}ms gap=${burst.third}ms total=${channel.underflows} " +
                 "started=${channel.started} dropped=${channel.droppedChunks} " +
-                "avail=${ring.availableBytes}B ringDrop=${ring.droppedBytes}B " +
-                "slowPulls=${ring.slowPulls} maxPullMs=${ring.maxPullMs}ms",
+                "avail=${pcm.availableBytes}B ringDrop=${pcm.droppedBytes}B " +
+                "slowPulls=${pcm.slowPulls} maxPullMs=${pcm.maxPullMs}ms",
         )
     }
 
@@ -217,7 +220,7 @@ class AapAudioEgress {
             }
             if (!mediaWatchRunning.get() || !running.get() || mediaFocused.get()) continue
             val got = try {
-                MEDIA.pull(MEDIA_WATCH_PULL_BYTES)
+                MEDIA.pcm.drainUpstream(MEDIA_WATCH_PULL_BYTES)
             } catch (_: InterruptedException) {
                 break
             } catch (_: Throwable) {
@@ -249,7 +252,7 @@ class AapAudioEgress {
             return
         }
         if (!mediaPumping.compareAndSet(false, true)) return
-        MEDIA.ring.start()
+        MEDIA.pcm.start()
         // Video pts rides MediaClock (elapsedRealtime epoch, keeps running through
         // device sleep); audio ts must share the same domain or every sleep episode
         // accumulates A/V offset (audio lagged the picture by total slept time).
@@ -275,7 +278,7 @@ class AapAudioEgress {
 
     private fun stopMediaPump() {
         if (!mediaPumping.compareAndSet(true, false)) return
-        MEDIA.ring.stop()
+        MEDIA.pcm.stop()
         mediaWorker?.interrupt()
         mediaWorker = null
         runCatching { mediaChannel?.stopPlayback() }
@@ -289,7 +292,7 @@ class AapAudioEgress {
             return
         }
         if (!guidancePumping.compareAndSet(false, true)) return
-        GUIDANCE.ring.start()
+        GUIDANCE.pcm.start()
         MediaClock.ensureRunning()
         try {
             ch.startPlayback()
@@ -312,7 +315,7 @@ class AapAudioEgress {
 
     private fun stopGuidancePump() {
         if (!guidancePumping.compareAndSet(true, false)) return
-        GUIDANCE.ring.stop()
+        GUIDANCE.pcm.stop()
         guidanceWorker?.interrupt()
         guidanceWorker = null
         runCatching { guidanceChannel?.stopPlayback() }
@@ -347,9 +350,9 @@ class AapAudioEgress {
                     val lateMs = -sleepNs / 1_000_000L
                     if (sleepNs < -PACKET_INTERVAL_NS) {
                         // Drop the backlog locally; the system ring is already drop-to-live.
-                        val lostMs = profile.ring.availableBytes / bytesPerMs
+                        val lostMs = profile.pcm.availableBytes / bytesPerMs
                         pacingMisses++
-                        profile.ring.clear()
+                        profile.pcm.clear()
                         nextPacketAt = System.nanoTime()
                         if (System.currentTimeMillis() - lastPacingLogMs > PACING_LOG_GAP_MS) {
                             lastPacingLogMs = System.currentTimeMillis()
@@ -367,14 +370,14 @@ class AapAudioEgress {
                         Log.w(
                             AapConsts.TAG,
                             "AapAudio ${profile.label} PACING LATE ${lateMs}ms — eating the HU " +
-                                "buffer (avail=${profile.ring.availableBytes}B " +
+                                "buffer (avail=${profile.pcm.availableBytes}B " +
                                 "misses=$pacingMisses underflow=${channel.underflows})",
                         )
                     }
                 }
 
                 val n = try {
-                    profile.ring.readInto(scratch, 20)
+                    profile.pcm.readInto(scratch, 20)
                 } catch (e: Throwable) {
                     if (!pullFailLogged) {
                         pullFailLogged = true
@@ -426,7 +429,7 @@ class AapAudioEgress {
                     Log.i(
                         AapConsts.TAG,
                         "AapAudio ${profile.label} short read deficit=${deficitMs}ms " +
-                            "avail=${profile.ring.availableBytes}B ringDrop=${profile.ring.droppedBytes}B " +
+                            "avail=${profile.pcm.availableBytes}B ringDrop=${profile.pcm.droppedBytes}B " +
                             "underflow=${channel.underflows} dropped=${channel.droppedChunks}",
                     )
                 }
@@ -442,8 +445,8 @@ class AapAudioEgress {
                         AapConsts.TAG,
                         "AapAudio ${profile.label} pkt=$packets pulled=${pulledTotal / 1024}KB " +
                             "underflow=${channel.underflows} dropped=${channel.droppedChunks} " +
-                            "avail=${profile.ring.availableBytes}B ringDrop=${profile.ring.droppedBytes}B " +
-                            "slowPulls=${profile.ring.slowPulls} maxPullMs=${profile.ring.maxPullMs}ms " +
+                            "avail=${profile.pcm.availableBytes}B ringDrop=${profile.pcm.droppedBytes}B " +
+                            "slowPulls=${profile.pcm.slowPulls} maxPullMs=${profile.pcm.maxPullMs}ms " +
                             "pacingMisses=$pacingMisses",
                     )
                 }
@@ -464,9 +467,7 @@ class AapAudioEgress {
 
     private class Profile(
         val label: String,
-        val sampleRate: Int,
-        val channels: Int,
-        val pull: (Int) -> ByteArray,
+        kind: PcmKind,
         /**
          * After this much consecutive ring silence the pump closes the HU session
          * instead of feeding silence packets (0 = never; media keeps its silent mix).
@@ -474,18 +475,15 @@ class AapAudioEgress {
         val silenceHoldMs: Long = 0L,
     ) {
         /**
-         * App-local drop-to-live ring in front of the system capture ring: the
-         * puller keeps the Binder round trips off the 20 ms pacing loop.
+         * 门面的 PCM 流：到手就是**原始 s16 PCM**。门面里的 puller 线程把 Binder 往返
+         * 挪出 20 ms 节奏环；Tight 水位——比这更旧的内容照样要发（视频永远取最新帧），
+         * 环再胖只会变成固定 A/V 滞后。
          */
-        val ring = AudioPullRing(
-            "aap-$label",
-            capacityBytes = (sampleRate * channels * 2L / 1000L).toInt() * 600,
-            // Tight latency budget: content older than this is shipped anyway (video is
-            // latest-frame), so a fat ring only adds steady A/V lag. 100 ms high / 20 ms low.
-            highWatermarkBytes = (sampleRate * channels * 2L / 1000L).toInt() * 100,
-            lowWatermarkBytes = (sampleRate * channels * 2L / 1000L).toInt() * 20,
-            pull,
-        )
+        val pcm: PcmStream = EgressMediaSource.openPcm(kind, "aap-$label", PcmLatency.TIGHT)
+
+        /** 线格式（与 HU 的 AudioConfiguration 对齐用），以门面实际给的内容为准。 */
+        val sampleRate: Int get() = pcm.sampleRate
+        val channels: Int get() = pcm.channels
     }
 
     companion object {
@@ -498,10 +496,6 @@ class AapAudioEgress {
         /** Aggregate window for the HU 0x800B underflow marker (first event logs at once). */
         private const val UNDERFLOW_LOG_GAP_MS = 2_000L
         private const val BITS = 16
-        private const val MEDIA_RATE = 48_000
-        private const val MEDIA_CH = 2
-        private const val GUIDANCE_RATE = 16_000
-        private const val GUIDANCE_CH = 1
         /** Watcher loop period; the re-ask cadence itself is enforced by the session. */
         private const val MEDIA_WATCH_TICK_MS = 2_000L
         /** The system ring is drop-to-live (≤100 ms); this cap pulls whatever it holds. */
@@ -513,31 +507,27 @@ class AapAudioEgress {
 
         private val MEDIA = Profile(
             label = "media",
-            sampleRate = MEDIA_RATE,
-            channels = MEDIA_CH,
-            pull = { max -> CoreApi.pullCarPlayAudio(max) },
+            kind = PcmKind.MEDIA,
         )
         private val GUIDANCE = Profile(
             label = "guidance",
-            sampleRate = GUIDANCE_RATE,
-            channels = GUIDANCE_CH,
-            pull = { max -> CoreApi.pullCarPlaySpeechAudio(max) },
+            kind = PcmKind.SPEECH,
             // Speech tap is silent by design (remote-submix media) — stop after 3 s.
             silenceHoldMs = SILENCE_HOLD_MS,
         )
 
         private fun matchesMedia(c: AudioConfiguration): Boolean =
-            c.samplingRate == MEDIA_RATE &&
-                c.numberOfChannels == MEDIA_CH &&
+            c.samplingRate == MEDIA.pcm.sampleRate &&
+                c.numberOfChannels == MEDIA.pcm.channels &&
                 c.numberOfBits == BITS
 
         private fun matchesGuidance(c: AudioConfiguration): Boolean =
-            c.samplingRate == GUIDANCE_RATE &&
-                c.numberOfChannels == GUIDANCE_CH &&
+            c.samplingRate == GUIDANCE.pcm.sampleRate &&
+                c.numberOfChannels == GUIDANCE.pcm.channels &&
                 c.numberOfBits == BITS
 
         private fun flushPreTx(profile: Profile) {
-            val dropped = profile.ring.flushUpstream()
+            val dropped = profile.pcm.flushPreTx()
             if (dropped > 0) {
                 Log.i(AapConsts.TAG, "AapAudio ${profile.label} flushed pre-TX ${dropped / 1024}KB")
             }

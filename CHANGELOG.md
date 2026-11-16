@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **出画媒体门面 `media/EgressMediaSource`（取数收口）：** 底层音画只经一个门面给上层**原始编码数据**——画面 `video`（`EgressVideoFeed`，进程单例：唯一持有 `HostVideoEncoder`，GL attach（含三星必须换 fresh Surface 的规则）、`FrameEgressTee` 测试图案回退、重挂重试、供给帧率上报全在门面内）交**原始 AVC access unit**；声音 `openPcm(kind, label, latency)`（内含 `AudioPullRing` + `CoreApi.pullCarPlay*Audio` + 采样率/水位）交**原始 s16 PCM**。协议（`aap/` / `carplay/`）只从门面取数，之后按自己线路做打包 / 二次编码（RTP + ChaCha、MIB3 的 PCM→AAC、AAP 10 字节帧头），不再直接持 `HostGlCompositor` / `HostVideoEncoder` / `AudioPullRing` 或调 pull。顺带删除 `HostDisplaySession.compositorOrNull()` 过渡逃生口与已无人用的 `HostSessionHooks.onStopping`，改为中性 GL feed 钩子（`awaitCompositor` / `isEncoderBound` / `detachEncoder` / `isContentLimited` / `setGlFeedListener`）；`CarPlayProjectionService.attachGlCompositor` 与 `CarPlaySourceSession.attachGlCompositor` 管道消失（画面源进程单例，会话换 sink 即可复用）。日志前缀变化：`CarPlaySourceSession feed=gl-compositor|tee-canvas` → `video feed=…`。行为基本不变，两处顺带收口：Host 显示被拆后不再被 tee/GL 重挂路径重新武装（旧 `onStopping` + `resolveGlCompositor` 会在拆显示时把它再 boot 回来），AAP 侧不启用测试图案回退（与旧行为一致）。App 进程侧结构收口，装包即生效，无需重启。
+
 - **system_server 音频捕获栈改名（协议中性化）：** 原来叫 `CarPlayAudioCapture` 的捕获栈（AAP / CarPlay 共用，名字误导）迁至 `xposed/audio/`：`SystemAudioCapture` / `PcmRing` / `AudioTapFormats` / `AudioTapPolicy` / `MediaProjectionAcquire` / `PhoneAudioMute`；`ThreadRealtimeBoost` 一并迁 `xposed/util/`。纯重命名 + import 更新，行为零变化；AIDL 方法名（`pullCarPlayAudio` 等）、TAG、`/data/system/…` 文件契约均未动。system_server 侧变更，装包后需重启生效。
 - **Host 显示会话接口合并：** `media/host/HostDisplaySession` + `DefaultHostDisplaySession` 收敛原 `CarPlayHostRuntime` / `AapDisplayBridge` 重复的 GL·双 VD 编排；协议经接口 `ensureStarted` / `resize` / `attachEncoder` / `stop`，CarPlay 侧 `CarPlayHostBoot`、AAP 侧瘦身 `AapDisplayBridge`（仅编码器→VideoChannel）。行为不变。
 

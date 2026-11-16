@@ -1,7 +1,5 @@
 package io.github.nitsuya.aa.display.carplay
 
-import io.github.nitsuya.aa.display.media.host.HostGlCompositor
-import io.github.nitsuya.aa.display.media.host.FrameEgressTee
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -31,16 +29,6 @@ import java.util.concurrent.atomic.AtomicReference
 class CarPlayProjectionService : Service() {
     companion object : ProjectionEgress {
         private val sessionRef = AtomicReference<CarPlaySourceSession?>(null)
-        private val glCompositorRef = AtomicReference<HostGlCompositor?>(null)
-
-        /**
-         * CarPlay-only Host GPU compositor (SurfaceTexture → GLES → encoder).
-         * Null detaches; session will fall back to [FrameEgressTee] Canvas pump.
-         */
-        fun attachGlCompositor(compositor: HostGlCompositor?) {
-            glCompositorRef.set(compositor)
-            sessionRef.get()?.attachGlCompositor(compositor)
-        }
 
         fun start(context: Context, launchHostTrampoline: Boolean = true) {
             val forceOutbound = EgressMigrationHints.consumePostAapCarPlayArm()
@@ -253,11 +241,8 @@ class CarPlayProjectionService : Service() {
         val s = CarPlaySourceSession(applicationContext)
         session = s
         sessionRef.set(s)
-        // If Host was already warm (manual prior session), reuse the compositor.
-        (glCompositorRef.get() ?: CarPlayHostBoot.compositorOrNull())?.let {
-            glCompositorRef.set(it)
-            s.attachGlCompositor(it)
-        }
+        // 画面源是进程单例门面（EgressMediaSource.video）：Host 已 warm 时新会话下次
+        // ensureEncoder 直接重挂，不需要从这里传合成器。
         s.start(forceOutbound = forceOutbound)
         // Heal system_server's live bit after a process death (crash / force-stop /
         // install -r): the previous incarnation may have left carPlaySessionLive

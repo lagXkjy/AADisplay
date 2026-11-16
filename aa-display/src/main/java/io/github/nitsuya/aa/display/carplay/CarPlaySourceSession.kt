@@ -1,9 +1,9 @@
 package io.github.nitsuya.aa.display.carplay
 
-import io.github.nitsuya.aa.display.media.host.HostGlCompositor
+import io.github.nitsuya.aa.display.media.AvcSink
+import io.github.nitsuya.aa.display.media.EgressMediaSource
+import io.github.nitsuya.aa.display.media.VideoFeedPolicy
 import io.github.nitsuya.aa.display.media.host.HostInputBridge
-import io.github.nitsuya.aa.display.media.host.HostVideoEncoder
-import io.github.nitsuya.aa.display.media.host.FrameEgressTee
 import android.content.Context
 import android.net.nsd.NsdServiceInfo
 import android.os.Handler
@@ -29,8 +29,11 @@ class CarPlaySourceSession(
     private val appContext: Context,
 ) {
     private val running = AtomicBoolean(false)
-    val tee = FrameEgressTee()
-    private var glCompositor: HostGlCompositor? = null
+    /**
+     * 门面画面源（进程单例）：双 VD → GLES → AVC。本会话只递 sink + 尺寸/帧率策略，
+     * 不再自己持编码器 / 合成器 / tee。
+     */
+    private val feed = EgressMediaSource.video
     private val keyframesLogged = AtomicLong(0)
 
     /**
@@ -41,15 +44,15 @@ class CarPlaySourceSession(
      */
     @Volatile
     private var supplyFps = CarPlayConsts.DEFAULT_VIDEO_FPS
-    @Volatile
-    private var encodeW = CarPlayConsts.ENCODE_WIDTH
-    @Volatile
-    private var encodeH = CarPlayConsts.ENCODE_HEIGHT
     private var badRateWindows = 0
     private var goodRateWindows = 0
-    private var lastDropCount = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val encoder = HostVideoEncoder { bytes, ptsUs, key, config ->
+
+    /**
+     * 门面的画面出口：拿到的是**原始** AVC access unit（未加 RTP 头 / 未 ChaCha seal）。
+     * 线路包装、密钥派生、ack 窗口与节奏全部在 [CarPlayRtspSession]。
+     */
+    private val avcSink = AvcSink { bytes, ptsUs, key, config ->
         val written = rtsp?.sendVideoAccessUnit(bytes, ptsUs, key, config) ?: 0
         if (key || config) {
             val n = keyframesLogged.incrementAndGet()
@@ -103,22 +106,13 @@ class CarPlaySourceSession(
     private fun releaseHostPipeline(reason: String) {
         if (!mediaPrepared.get() && !CarPlayHostBoot.isRunning()) return
         Log.i(CarPlayConsts.TAG, "release host pipeline ($reason)")
-        cancelGlRebindRetry()
-        glCompositor?.onRateReport = null
-        try {
-            glCompositor?.detachEncoder()
-        } catch (_: Throwable) {
-        }
-        tee.setGlExclusive(false)
-        encoder.stop()
-        glCompositor = null
+        feed.disarm(reason)
         CarPlayHostBoot.stop(reason)
         mediaPrepared.set(false)
         airplayDialed.set(false)
         supplyFps = CarPlayConsts.DEFAULT_VIDEO_FPS
         badRateWindows = 0
         goodRateWindows = 0
-        lastDropCount = 0L
     }
 
     fun start(forceOutbound: Boolean = false) {
@@ -135,10 +129,6 @@ class CarPlaySourceSession(
         supplyFps = CarPlayConsts.DEFAULT_VIDEO_FPS
         badRateWindows = 0
         goodRateWindows = 0
-        lastDropCount = encoder.dropCount()
-        val rateCb: (Int, Float) -> Unit = { target, actual -> onRateReport(target, actual) }
-        tee.onRateReport = rateCb
-        glCompositor?.onRateReport = rateCb
 
         val rtspSession = CarPlayRtspSession(
             appContext = appContext,
@@ -149,12 +139,12 @@ class CarPlaySourceSession(
                 ensureEncoder(w, h, forceSurfaceRefresh = true)
                 // Audi MIB3 needs a real IDR immediately after dataPort open; intra-refresh
                 // sync frames (~464B) were not enough and the HU timed out the session.
-                encoder.requestKeyFrame()
+                feed.requestKeyFrame()
             },
             onSessionReady = {
                 // Do not ensureEncoder here — a second bindGl/forceFreshSurface mid-stream
                 // re-sends CONFIG and Audi drops control within ~3s.
-                encoder.requestKeyFrame()
+                feed.requestKeyFrame()
                 // Store observer + egress: MIB3 Wi‑Fi iAP2 (Audi cluster), else BT (DiPlay).
                 // [rtsp] is assigned before SETUP invokes this callback.
                 CarPlayNowPlaying.start(appContext)
@@ -166,7 +156,7 @@ class CarPlaySourceSession(
                 }
             },
             onTouchEvent = { ev -> HostInputBridge.injectEvent(ev) },
-            onForceKeyFrame = { encoder.requestKeyFrame() },
+            onForceKeyFrame = { feed.requestKeyFrame() },
             linkSyncBytes = { iap2?.acceptedLinkSync() },
             onHuMediaEnded = { reason -> schedulePhoneAudioRelease(reason) },
         )
@@ -185,21 +175,11 @@ class CarPlaySourceSession(
         val first = mediaPrepared.compareAndSet(false, true)
         // Arm the session gate before Host onCreateSplitDisplay so pane creation is live.
         reportOwnerLive(true)
-        if (!first && CarPlayHostBoot.isRunning()) {
-            CarPlayHostBoot.compositorOrNull()?.let { gl ->
-                if (glCompositor !== gl) {
-                    glCompositor = gl
-                    gl.onRateReport = { target, actual -> onRateReport(target, actual) }
-                }
-            }
-            return
-        }
+        if (!first && CarPlayHostBoot.isRunning()) return
         Log.i(CarPlayConsts.TAG, "prepareMediaPipeline reason=$reason")
+        // 画面源在进程单例门面里：Host 显示一武装，门面自己会收到 GL 就绪事件重挂，
+        // 本协议会话不需要重新认领合成器。
         CarPlayHostBoot.ensureStartedSync(appContext, timeoutMs = 5_000L)
-        CarPlayHostBoot.compositorOrNull()?.let { gl ->
-            glCompositor = gl
-            gl.onRateReport = { target, actual -> onRateReport(target, actual) }
-        }
     }
 
     private fun startWirelessTransport(
@@ -487,46 +467,6 @@ class CarPlaySourceSession(
         }, "carplay-start-dial").apply { isDaemon = true }.start()
     }
 
-    /**
-     * Host GPU path: pane Surfaces feed [HostGlCompositor], which owns the encoder
-     * input Surface. Canvas [FrameEgressTee] is stopped while GL is attached so the two
-     * producers never contend.
-     */
-    fun attachGlCompositor(compositor: HostGlCompositor?) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            attachGlCompositorMain(compositor)
-        } else {
-            mainHandler.post { attachGlCompositorMain(compositor) }
-        }
-    }
-
-    private fun attachGlCompositorMain(compositor: HostGlCompositor?) {
-        glCompositor?.let { prev ->
-            if (prev !== compositor) {
-                prev.onRateReport = null
-                prev.detachEncoder()
-            }
-        }
-        glCompositor = compositor
-        compositor?.onRateReport = { target, actual -> onRateReport(target, actual) }
-        if (!running.get()) return
-        // Host may attach after tee-armed SETUP — rebind with a fresh Surface
-        // (Canvas lockCanvas contaminates the prior MediaCodec input on Samsung).
-        // Never do that while the HU screen stream is live.
-        if (rtsp?.isStreaming() == true) {
-            Log.w(CarPlayConsts.TAG, "attachGl skip rebind — screen streaming")
-            return
-        }
-        if (compositor != null) {
-            cancelGlRebindRetry()
-            if (encoder.currentFps() > 0) {
-                bindGlOrTee(supplyFps, forceFreshSurface = true)
-            }
-        } else if (encoder.currentFps() > 0) {
-            bindGlOrTee(supplyFps, forceFreshSurface = false)
-        }
-    }
-
     private fun onBonjourResolved(info: NsdServiceInfo) {
         val host = info.host ?: return
         val port = info.port
@@ -578,143 +518,31 @@ class CarPlaySourceSession(
         } else {
             CarPlayConsts.ENCODE_WIDTH to CarPlayConsts.ENCODE_HEIGHT
         }
-        encodeW = encW
-        encodeH = encH
-        val fps = supplyFps
-        // Block until Host GL is up — async ensure previously raced SETUP into test-pattern.
-        resolveGlCompositor(waitMs = 5_000L)
-        val wantGl = glCompositor != null
         // Keep split VDs / touch shell == encode canvas (Audi /info 1412×654 vs boot 1280×720).
         // Safe while streaming: only resizes VD buffers, does not recycle MediaCodec.
-        if (wantGl) {
-            CarPlayHostBoot.resizeShell(encW, encH)
-        }
-        // Live screen stream: never recycle MediaCodec (mid-stream CONFIG → Audi kill).
-        if (rtsp?.isStreaming() == true) {
-            if (forceSurfaceRefresh || (wantGl && glCompositor?.isEncoderAttached() != true)) {
-                Log.w(
-                    CarPlayConsts.TAG,
-                    "ensureEncoder skip recycle while streaming " +
-                        "force=$forceSurfaceRefresh glAttached=${glCompositor?.isEncoderAttached()}",
-                )
-            }
-            return
-        }
-        // Skip a second codec recycle when already armed, unless screen SETUP asked for
-        // a fresh Surface (onVideoSetup runs before streaming is armed).
-        if (!forceSurfaceRefresh && encoder.isRunningAt(encW, encH, fps)) {
-            if (wantGl && glCompositor!!.isEncoderAttached()) {
-                return
-            }
-            if (wantGl) {
-                bindGlOrTee(fps, forceFreshSurface = true)
-            }
-            return
-        }
+        CarPlayHostBoot.resizeShell(encW, encH)
         Log.i(
             CarPlayConsts.TAG,
-            "ensureEncoder setup=${width}x$height → encode=${encW}x$encH@${fps}fps" +
-                " host=${wantGl}" +
-                if (forceSurfaceRefresh) " forceSurfaceRefresh" else "",
+            "ensureEncoder setup=${width}x$height → encode=${encW}x$encH@${supplyFps}fps" +
+                if (forceSurfaceRefresh) " forceFreshSurface" else "",
         )
-        bindGlOrTee(fps, forceFreshSurface = forceSurfaceRefresh)
-    }
-
-    /** Pull Host display session compositor into this session (sync boot when needed). */
-    private fun resolveGlCompositor(waitMs: Long): HostGlCompositor? {
-        glCompositor?.let { return it }
-        CarPlayHostBoot.ensureStartedSync(appContext, timeoutMs = waitMs)
-        val gl = CarPlayHostBoot.compositorOrNull() ?: return null
-        // Assign locally — do not call ProjectionService.attachGlCompositor (re-enters bind).
-        glCompositor = gl
-        gl.onRateReport = { target, actual -> onRateReport(target, actual) }
-        return gl
-    }
-
-    /**
-     * Host GL owns the encoder Surface. Canvas [FrameEgressTee] is only a temporary
-     * fallback (test pattern) until Host attaches — AA shell is never teed.
-     *
-     * Important: a MediaCodec input [android.view.Surface] that was ever fed via
-     * [android.view.Surface.lockCanvas] (tee path) stays connected as
-     * `NATIVE_WINDOW_API_CPU` on several OEMs (Samsung). Rebinding that same Surface as
-     * an EGL window then fails with `eglCreateWindowSurface` / EGL_BAD_ALLOC
-     * ("already connected"). Always mint a fresh input Surface when (re)attaching GL.
-     */
-    private fun bindGlOrTee(fps: Int, forceFreshSurface: Boolean = false) {
-        val encW = encodeW
-        val encH = encodeH
-        val gl = resolveGlCompositor(waitMs = 5_000L)
-        if (gl != null) {
-            tee.setGlExclusive(true)
-            if (!forceFreshSurface &&
-                gl.isEncoderAttached() &&
-                encoder.hasSurfaceInput() &&
-                encoder.isRunningAt(encW, encH, fps)
-            ) {
-                Log.i(CarPlayConsts.TAG, "CarPlaySourceSession feed=gl-compositor (kept)")
-                cancelGlRebindRetry()
-                return
-            }
-            for (attempt in 1..3) {
-                gl.detachEncoder()
-                encoder.start(encW, encH, fps)
-                val surface = encoder.inputSurfaceOrNull()
-                if (surface == null) {
-                    Log.w(CarPlayConsts.TAG, "GL bind: no surface input attempt=$attempt")
-                    continue
-                }
-                if (gl.attachEncoder(surface, encW, encH, fps)) {
-                    Log.i(CarPlayConsts.TAG, "CarPlaySourceSession feed=gl-compositor attempt=$attempt")
-                    cancelGlRebindRetry()
-                    return
-                }
-                Log.w(CarPlayConsts.TAG, "GL attachEncoder failed attempt=$attempt")
-            }
-            Log.w(CarPlayConsts.TAG, "GL attachEncoder exhausted — tee-canvas + retry")
-        } else {
-            Log.w(CarPlayConsts.TAG, "HostRuntime not ready — tee-canvas + retry")
-        }
-        tee.setGlExclusive(false)
-        if (!encoder.isRunningAt(encW, encH, fps) || !encoder.hasSurfaceInput()) {
-            encoder.start(encW, encH, fps)
-        }
-        tee.start(encoder, encW, encH, fps)
-        Log.i(CarPlayConsts.TAG, "CarPlaySourceSession feed=tee-canvas")
-        scheduleGlRebindRetry()
-    }
-
-    private var glRebindRetries = 0
-    private val glRebindRunnable = object : Runnable {
-        override fun run() {
-            if (!running.get()) return
-            if (rtsp?.isStreaming() == true) {
-                Log.w(CarPlayConsts.TAG, "GL rebind skip — screen streaming")
-                return
-            }
-            if (glCompositor?.isEncoderAttached() == true) {
-                glRebindRetries = 0
-                return
-            }
-            glRebindRetries++
-            if (glRebindRetries > GL_REBIND_MAX) {
-                Log.w(CarPlayConsts.TAG, "GL rebind gave up after $GL_REBIND_MAX tries — still tee-canvas")
-                return
-            }
-            Log.i(CarPlayConsts.TAG, "GL rebind retry $glRebindRetries/$GL_REBIND_MAX")
-            bindGlOrTee(supplyFps, forceFreshSurface = true)
-        }
-    }
-
-    private fun scheduleGlRebindRetry() {
-        mainHandler.removeCallbacks(glRebindRunnable)
-        if (!running.get()) return
-        mainHandler.postDelayed(glRebindRunnable, GL_REBIND_DELAY_MS)
-    }
-
-    private fun cancelGlRebindRetry() {
-        glRebindRetries = 0
-        mainHandler.removeCallbacks(glRebindRunnable)
+        // 门面自己决定：能不能回收 codec（线路上正在出画就不动）、已在目标尺寸/帧率且 GL
+        // 已挂就保持不动、GL 挂不上时 tee 回退 + 重挂重试。会话只给 sink + 尺寸 + 线路事实。
+        feed.arm(
+            avcSink,
+            encW,
+            encH,
+            supplyFps,
+            forceFreshSurface = forceSurfaceRefresh,
+            policy = VideoFeedPolicy(
+                canRecaptureCodec = { rtsp?.isStreaming() != true },
+                onRateReport = { target, actual -> onRateReport(target, actual) },
+                // GL 挂了 / 还没起来：让门面回头叫本会话重装 Host（旧路径里
+                // resolveGlCompositor 的自愈），不然只能永远停在测试图案。
+                rearmDisplay = { CarPlayHostBoot.ensureStartedSync(appContext, 5_000L) },
+                logTag = CarPlayConsts.TAG,
+            ),
+        )
     }
 
     /**
@@ -723,23 +551,21 @@ class CarPlaySourceSession(
      * to 60 after [RECOVER_WINDOWS] good ones. The DiPlay host decodes at its own user fps,
      * so this only throttles our production + bandwidth.
      *
-     * When [HostGlCompositor] content-caps the tick (slow VD apps like Douyin), the
+     * When the Host GL pump content-caps the tick (slow VD apps like Douyin), the
      * report's target is already 30 — do not treat that as link failure or fight it with
-     * encoder recycle. Branch on session [supplyFps], not the compositor effective target.
+     * a codec recycle. Branch on session [supplyFps], not the effective target.
      */
     private fun onRateReport(targetFps: Int, actualFps: Float) {
-        if (!running.get() || encoder.currentFps() == 0) return
-        if (glCompositor?.isContentLimited() == true) {
+        if (!running.get() || feed.currentFps() == 0) return
+        if (feed.contentLimited()) {
             // Content is the bottleneck; reset degrade hysteresis so a later quiet
             // UI scene can recover cleanly without a stale bad-window streak.
             badRateWindows = 0
             goodRateWindows = 0
-            lastDropCount = encoder.dropCount()
+            feed.frameDrops()
             return
         }
-        val drops = encoder.dropCount()
-        val dropRatePerSec = (drops - lastDropCount) * 1000f / RATE_REPORT_WINDOW_MS
-        lastDropCount = drops
+        val dropRatePerSec = feed.frameDrops() * 1000f / RATE_REPORT_WINDOW_MS
         // Prefer session supply over compositor effective (may already be pressure-capped).
         val sessionTarget = supplyFps
         val poor = actualFps < sessionTarget * CarPlayConsts.DEGRADE_RATE_FRACTION ||
@@ -773,26 +599,9 @@ class CarPlaySourceSession(
 
     private fun applySupplyFps(fps: Int) {
         supplyFps = fps
-        // Soft cap the GL pump immediately (no codec recycle). Encoder rebind below may
-        // be deferred while screen streaming — pressure still cuts GPU/encode work now.
-        glCompositor?.setPressureFps(
-            if (fps < CarPlayConsts.DEFAULT_VIDEO_FPS) fps else 0,
-        )
-        mainHandler.post {
-            if (!running.get()) return@post
-            if (rtsp?.isStreaming() == true) {
-                Log.w(CarPlayConsts.TAG, "applySupplyFps=$fps deferred — screen streaming")
-                return@post
-            }
-            if (encoder.isRunningAt(encodeW, encodeH, fps) &&
-                (glCompositor == null || glCompositor!!.isEncoderAttached())
-            ) {
-                return@post
-            }
-            lastDropCount = encoder.dropCount()
-            glCompositor?.detachEncoder()
-            bindGlOrTee(fps)
-        }
+        // 门面：GL pump 立即软削（不回收 codec）；真要换帧率它自己重挂，线路上正在
+        // 出画则本轮不重挂（等 GL 事件 / 下一次 SETUP）。
+        feed.setSupplyFps(fps)
     }
 
     /** Prompt the 300s Bluetooth discoverable system dialog (pairing / re-pair). */
@@ -832,17 +641,10 @@ class CarPlaySourceSession(
         cancelPhoneAudioRelease()
         val (sent, bytes) = rtsp?.rtpStats() ?: (0L to 0L)
         Log.i(CarPlayConsts.TAG, "CarPlaySourceSession stop rtpSent=$sent rtpBytes=$bytes")
-        cancelGlRebindRetry()
-        tee.onRateReport = null
-        glCompositor?.onRateReport = null
-        glCompositor?.detachEncoder()
-        tee.setGlExclusive(false)
-        tee.stop()
-        encoder.stop()
+        feed.disarm("session-stop")
         supplyFps = CarPlayConsts.DEFAULT_VIDEO_FPS
         badRateWindows = 0
         goodRateWindows = 0
-        lastDropCount = 0L
         CarPlayNowPlaying.stop()
         wifiHandoff?.release()
         wifiHandoff = null
@@ -859,7 +661,7 @@ class CarPlaySourceSession(
     }
 
     companion object {
-        /** Matches [FrameEgressTee] evaluation window. */
+        /** Matches the media facade's supply-rate evaluation window. */
         private const val RATE_REPORT_WINDOW_MS = 10_000L
 
         /** 8 x 10 s of poor supply before the 60 -> 30 downgrade (GL path validation). */
@@ -867,9 +669,6 @@ class CarPlaySourceSession(
 
         /** 6 x 10 s of a healthy 30 fps supply before climbing back to 60. */
         private const val RECOVER_WINDOWS = 6
-
-        private const val GL_REBIND_DELAY_MS = 1_000L
-        private const val GL_REBIND_MAX = 15
 
         /** Real HU drop vs DiPlay TEARDOWN→SETUP. Volume stays held inside this window. */
         private const val PHONE_AUDIO_RELEASE_DELAY_MS = 4_000L

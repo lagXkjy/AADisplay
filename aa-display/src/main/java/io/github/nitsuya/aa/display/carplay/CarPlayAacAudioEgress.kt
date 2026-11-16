@@ -9,7 +9,9 @@ import io.github.nitsuya.aa.display.CoreApi
 import io.github.nitsuya.aa.display.carplay.protocol.BinaryPlist
 import io.github.nitsuya.aa.display.carplay.protocol.HkdfSha512
 import io.github.nitsuya.aa.display.carplay.protocol.RtspMessage
-import io.github.nitsuya.aa.display.media.pcm.AudioPullRing
+import io.github.nitsuya.aa.display.media.EgressMediaSource
+import io.github.nitsuya.aa.display.media.pcm.PcmKind
+import io.github.nitsuya.aa.display.media.pcm.PcmLatency
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -47,17 +49,15 @@ class CarPlayAacAudioEgress(
     @Volatile private var txSocket: DatagramSocket? = null
 
     /**
-     * App-local drop-to-live ring in front of the system capture ring: the puller
-     * keeps the Binder round trips off the encode loop so a busy system_server
-     * cannot open a hole in the 1024-sample timeline.
+     * 门面的 PCM 流（原始 s16）：puller 线程把 Binder 往返挪出编码循环，busy 的
+     * system_server 才会在 1024-sample 时间轴上挖洞。**二次编码（PCM→AAC-LC）在本类**。
      */
-    private val bytesPerMs = (sampleRate * CHANNELS * 2L / 1000L).toInt()
-    private val ring = AudioPullRing(
+    private val pcm = EgressMediaSource.openPcm(
+        PcmKind.MEDIA,
         "cp-aac",
-        capacityBytes = bytesPerMs * 600,
-        highWatermarkBytes = bytesPerMs * 300,
-        lowWatermarkBytes = bytesPerMs * 50,
-    ) { CoreApi.pullCarPlayAudio(it) }
+        PcmLatency.LOOSE,
+    )
+    private val bytesPerMs = pcm.bytesPerMs
     /** One encoded silence frame reused when hold budget is exhausted. */
     @Volatile private var silenceAu: ByteArray? = null
     private val auQueue = ArrayBlockingQueue<ByteArray>(MAX_QUEUED_AUS)
@@ -76,7 +76,7 @@ class CarPlayAacAudioEgress(
         } catch (e: Throwable) {
             Log.w(CarPlayConsts.TAG, "setCarPlayAudioEgressEnabled(true) failed", e)
         }
-        ring.start()
+        pcm.start()
         encodeWorker = thread(name = "carplay-audio-aac-enc", isDaemon = true) { encodeLoop() }
         txWorker = thread(name = "carplay-audio-aac-tx", isDaemon = true) { txLoop() }
         Log.i(
@@ -94,7 +94,7 @@ class CarPlayAacAudioEgress(
         } catch (_: Throwable) {
         }
         txSocket = null
-        ring.stop()
+        pcm.stop()
         encodeWorker?.interrupt()
         txWorker?.interrupt()
         encodeWorker = null
@@ -119,7 +119,7 @@ class CarPlayAacAudioEgress(
         }
         val frameBytes = SAMPLES_PER_FRAME * CHANNELS * 2
         // Drop capture filled before TX arm so the first AU is live.
-        val flushed = ring.flushUpstream()
+        val flushed = pcm.flushPreTx()
         if (flushed > 0) {
             Log.i(CarPlayConsts.TAG, "CarPlay AAC pre-TX backlog flushed ${flushed / 1024}KB")
         }
@@ -147,7 +147,7 @@ class CarPlayAacAudioEgress(
                 }
                 val lowWater = auQueue.size < TARGET_QUEUED_AUS
                 val nPulled = try {
-                    ring.readInto(pullBuf, 16)
+                    pcm.readInto(pullBuf, 16)
                 } catch (_: Throwable) {
                     0
                 }
@@ -248,7 +248,7 @@ class CarPlayAacAudioEgress(
                         // auQueue hold up to ~300 ms of stale content that would play
                         // backwards after the snap. The hold-last-AU gap logic bridges the
                         // refill; the HU is already past its 80 ms buffer at this lag.
-                        ring.clear()
+                        pcm.clear()
                         auQueue.clear()
                         realignCount.incrementAndGet()
                         peakBehindMs.updateAndGet { maxOf(it, behindMs) }

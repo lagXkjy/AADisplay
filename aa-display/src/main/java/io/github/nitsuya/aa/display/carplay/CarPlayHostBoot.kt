@@ -31,12 +31,8 @@ object CarPlayHostBoot {
         height = CarPlayConsts.ENCODE_HEIGHT,
         staticHold = true,
         hooks = HostSessionHooks(
-            onCompositorReady = { gl ->
-                CarPlayProjectionService.attachGlCompositor(gl)
+            onCompositorReady = {
                 CarPlayWheelController.onRecentsToggle = { HostRecentsOverlay.toggle() }
-            },
-            onStopping = {
-                CarPlayProjectionService.attachGlCompositor(null)
             },
             onDisplayAvailable = { _, create ->
                 if (create) scheduleDefaultApps()
@@ -46,8 +42,6 @@ object CarPlayHostBoot {
     )
 
     fun isRunning(): Boolean = session.isRunning()
-
-    fun compositorOrNull() = session.compositorOrNull()
 
     fun ensureStarted(context: Context) {
         appContext = context.applicationContext

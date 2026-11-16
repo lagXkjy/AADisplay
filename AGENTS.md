@@ -43,8 +43,9 @@ AADisplay 是 [Nitsuya/AADisplay](https://github.com/Nitsuya/AADisplay) 的生�
 | `ui/window/` | 显示会话策略（`DisplaySessionPolicy`：Delay Destroy / keep-awake；二次出口 live 门控；手机悬浮 UI 已移除） |
 | `ui/aa/split/` | 双 VD / 分屏门面 `SplitDisplayController` + 协作类（`SplitVdLifecycle` / `SplitLaunchRestore` / `SplitOwnership` / `SplitInputRecents` / `SplitImeController` / `PaneAppStack` / `SplitLockedPeelController` 等；每窗最多 3 应用保活） |
 | `egress/` | 二次出口中性层：`EgressChannel`（通道选择持久化，契约冻结）＋ `ProjectionSessionGate`（CarPlay ∪ AAP 会话是否存活；AIDL 仍名 CarPlay）＋ `ProjectionEgress`（协议后端契约/注册表）＋ `ChannelOrchestrator`（注册表驱动切换，不 import 协议包） |
-| `media/host/` | 共享 Host 黑盒：`HostDisplaySession`（GL/VD 编排接口）+ GL 合成 / AVC / chrome / 触控桥（AAP+CarPlay 复用；`HostEncodeConsts`） |
-| `media/pcm/` | App 侧 PCM 拉取环 `AudioPullRing`（对 `CoreApi` pull；真实采集在 `xposed/carplay`） |
+| `media/`（根） | 出画**媒体门面** `EgressMediaSource`：`video`（`EgressVideoFeed`：进程单例，持 `HostVideoEncoder` + GL attach / tee 回退 / 重挂重试，给上层**原始 AVC AU**）+ `openPcm`（`PcmStream`，给**原始 s16 PCM**）。协议不得自己拿编码器 / 合成器 / 拉环 |
+| `media/host/` | 共享 Host **显示**黑盒：`HostDisplaySession`（GL/VD 武装·resize·dpi·stop 接口，外加只给门面的 GL feed 钩子）+ GL 合成 / AVC / chrome / 触控桥（AAP+CarPlay 复用；`HostEncodeConsts`） |
+| `media/pcm/` | `PcmStream` / `PcmStreams`（门面内：对 `CoreApi` pull + 水位）包裹 `AudioPullRing`；真实采集在 `xposed/audio` |
 | `carplay/` | 无线 CarPlay Source：协议 / FGS / session 编排 / 状态页绑定（出画经 `media/host`） |
 | `xposed/audio/` | system_server 侧中性音频捕获栈，AAP / CarPlay 共享（`SystemAudioCapture` / `PcmRing` / `AudioTapFormats` / `AudioTapPolicy` / `MediaProjectionAcquire` / `PhoneAudioMute`；非协议栈） |
 | `xposed/carplay/` | system_server 侧 CarPlay 专属能力（`CarPlayProcessBoost` / `CarPlayBootArm`；非协议栈） |
@@ -195,7 +196,7 @@ Debug 联调可 `adb install -r aa-display/build/outputs/apk/debug/aa-display-*.
 
 - `xposed/CoreManagerService.kt`
 - `ui/aa/split/SplitDisplayController.kt`（双 VD 创建 / 分屏 / Surface / 任务）
-- `media/host/HostDisplaySession`（GL/VD 编排接口）／`aap/AapDisplayBridge.kt`／`carplay/CarPlayHostBoot.kt`（协议侧武装）
+- `media/host/HostDisplaySession.kt`（显示武装）／`media/EgressVideoFeed.kt`（AVC 画面源）／`aap/AapDisplayBridge.kt`／`carplay/CarPlayHostBoot.kt`（协议侧参数与 hooks）
 
 注意 CHANGELOG 中的 **display profile lock**、固定 **Delay Destroy = 180s**、TaskView 稳定性相关行为，避免重引入重连闪烁或过早销毁。
 
@@ -206,7 +207,7 @@ Debug 联调可 `adb install -r aa-display/build/outputs/apk/debug/aa-display-*.
 
 ### 新增出画协议（扩展入口）
 
-1. 新协议包（参考 `carplay/` / `aap/`：协议 / FGS / 状态 UI；出画复用 `media/host` + `media/pcm`）；协议栈只跑在 App 进程，不进 system_server
+1. 新协议包（参考 `carplay/` / `aap/`：协议 / FGS / 状态 UI）；**取画 / 取声只经 `media/EgressMediaSource`**：画面 `video.arm(sink, w, h, fps, policy)` 拿原始 AVC AU，声音 `openPcm(kind, …)` 拿原始 PCM，之后线路打包 / 二次编码在协议侧；显示武装用 `media/host/HostDisplaySession`（boot / resize / dpi）。协议栈只跑在 App 进程，不进 system_server，也**不得**直接 new `HostVideoEncoder` / `AudioPullRing` 或调 `CoreApi.pullCarPlay*Audio`
 2. `egress/EgressChannel.kt` 加通道常量（不复用退役 id；**不动** files 文件名 / 既有数值 id）；经 `reportEgressChannel` 同步 `/data/system/aadisplay_egress_channel`；`xposed/carplay/CarPlayBootArm` 若需后台 arm 再补镜像读取
 3. FGS companion 实现 `egress/ProjectionEgress`（`channelId` / `isArmed` / `arm` / `stopAndAwait` / `finishHost`）并注册进 `ProjectionEgressRegistry` —— `ChannelOrchestrator` 切换/互斥编排自动生效，无需改 `when`
 4. `egress/ProjectionSessionGate` 加 owner key（参 `OWNER_AAP`）；AIDL `reportCarPlaySessionLive` 名称冻结复用
@@ -254,6 +255,7 @@ Debug 联调可 `adb install -r aa-display/build/outputs/apk/debug/aa-display-*.
 | 仪表横条歌词 | `xposed/cluster/ClusterLyricMirror.kt`；AAP `AapNowPlaying` / CarPlay NP |
 | 音视频单发声 / 三源仪表 | `util/AvMediaArbiter.kt`、`util/MusicAppClassifier.kt`；`SplitBuriedPlayback` |
 | **仪表歌词换句 / 0:00 / 跳秒（试验备忘）** | [docs/CLUSTER_LYRIC_CLOCK.md](docs/CLUSTER_LYRIC_CLOCK.md) |
+| 底层画面 / PCM 取数（门面） | `media/EgressMediaSource.kt`；`media/EgressVideoFeed.kt`（`AvcSink` / `VideoFeedPolicy`）；`media/pcm/PcmStream.kt` |
 | 车机画面与触控（AAP/CP） | `media/host`（`HostDisplaySession` / `HostGlCompositor` / `HostInputBridge`）、`aap/AapDisplayBridge`、`carplay/CarPlayHostBoot` |
 | 车机画面与触控（遗留 Car SDK 壳） | **已删除**；见 [docs/GEARHEAD_LEGACY.md](docs/GEARHEAD_LEGACY.md) |
 | 显示会话策略（Delay Destroy / keep-awake） | `ui/window/DisplaySessionPolicy.kt` |
