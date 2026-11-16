@@ -29,9 +29,11 @@ import kotlin.concurrent.thread
  */
 class HostVideoEncoder(
     /**
-     * bytes, ptsUs, isKey, isCodecConfig. The `bytes` array is a pooled buffer that
-     * is reclaimed as soon as this callback returns — consumers must not retain it
-     * (screen / RTP egress write synchronously; the AAP bridge copies out).
+     * bytes, ptsUs, isKey, isCodecConfig. Each callback gets a **fresh exact-size array**
+     * (consumers treat `bytes.size` as the AU length), so the consumer either writes the
+     * wire synchronously or copies out (screen / RTP egress write synchronously; the AAP
+     * bridge copies into its pooled frame wrapper). Do NOT mutate the array or assume it
+     * is reusable / pooled — the encoder may start pooling it later.
      */
     private val onEncodedAccessUnit: (ByteArray, Long, Boolean, Boolean) -> Unit,
 ) {
@@ -49,7 +51,6 @@ class HostVideoEncoder(
     private var height = HostEncodeConsts.DEFAULT_VIDEO_HEIGHT
     @Volatile
     private var fps = HostEncodeConsts.DEFAULT_VIDEO_FPS
-    private var frameIndex = 0L
 
     // Buffer-input mode: rotating conversion slots; the pump fills the opposite slot the
     // converter reads.
@@ -76,9 +77,10 @@ class HostVideoEncoder(
         this.width = width.coerceAtLeast(16)
         this.height = height.coerceAtLeast(16)
         this.fps = fps.coerceIn(1, 120)
-        val pixels = this.width * this.height
-        argbSlots = arrayOf(IntArray(pixels), IntArray(pixels))
-        nv12Slots = arrayOf(ByteArray(pixels + pixels / 2), ByteArray(pixels + pixels / 2))
+        // Buffer-mode conversion slots are allocated only when buffer input is actually
+        // chosen (see the `surface == null` branch below): at 1280x720 they are ~10 MB
+        // (2x ARGB + 2x NV12) that the Surface path — the normal path — never touches,
+        // and start() runs on the main looper on every (re)bind.
         slot = 0
         converterBusy = false
         surfaceFrameFailLogged.set(false)
@@ -159,6 +161,13 @@ class HostVideoEncoder(
         inputSurface = surface
         running.set(true)
         if (surface == null) {
+            // Buffer-input fallback only: allocate the conversion slots here (never in
+            // Surface mode). encodeBitmap / converterLoop are reached only from here.
+            val pixels = this.width * this.height
+            argbSlots = arrayOf(IntArray(pixels), IntArray(pixels))
+            nv12Slots = arrayOf(ByteArray(pixels + pixels / 2), ByteArray(pixels + pixels / 2))
+            slot = 0
+            converterBusy = false
             // Invalidate any stranded converter loop from a prior run (see [converterGen]).
             converterGen++
             val gen = converterGen
@@ -227,7 +236,6 @@ class HostVideoEncoder(
             canvas.drawColor(android.graphics.Color.BLACK)
             draw(canvas)
             surface.unlockCanvasAndPost(canvas)
-            frameIndex++
         } catch (e: Throwable) {
             droppedFrames.incrementAndGet()
             if (!surfaceFrameFailLogged.compareAndSet(false, true)) return
@@ -326,7 +334,6 @@ class HostVideoEncoder(
                 input.put(nv12)
                 MediaClock.ensureRunning()
                 val pts = MediaClock.videoTimestampNs() / 1_000L
-                frameIndex++
                 encoder.queueInputBuffer(inIndex, 0, nv12.size, pts, 0)
             } catch (e: Throwable) {
                 Log.e(HostEncodeConsts.TAG, "queueInputBuffer failed", e)
@@ -457,7 +464,6 @@ class HostVideoEncoder(
         converterBusy = false
         converterThread?.interrupt()
         converterThread = null
-        frameIndex = 0L
         fps = HostEncodeConsts.DEFAULT_VIDEO_FPS
     }
 

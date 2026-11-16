@@ -1,7 +1,9 @@
 package io.github.nitsuya.aa.display.media.pcm
 
+import android.util.Log
 import io.github.nitsuya.aa.display.CoreApi
 import io.github.nitsuya.aa.display.xposed.audio.AudioTapFormats
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 底层 PCM 采集的两路内容，与 system_server 采集环一一对应。
@@ -41,14 +43,17 @@ class PcmLatency(val capacityMs: Int, val highMs: Int, val lowMs: Int) {
  */
 class PcmStream internal constructor(
     val label: String,
+    val kind: PcmKind,
     val sampleRate: Int,
     val channels: Int,
+    /**
+     * 每毫秒字节数（s16），供节奏 / 落后量换算。由 [PcmStreams] 从采集侧单一真源
+     * ([io.github.nitsuya.aa.display.xposed.audio.AudioTapFormats]) 带入，门面不另算一份。
+     */
+    val bytesPerMs: Int,
     private val ring: AudioPullRing,
     private val rawPull: (Int) -> ByteArray,
 ) {
-    /** 每毫秒字节数（s16），供节奏 / 落后量换算。 */
-    val bytesPerMs: Int = (sampleRate.toLong() * channels * 2 / 1000L).coerceAtLeast(1L).toInt()
-
     /** 当前本地环内字节数（节奏线程上的取证用）。 */
     val availableBytes: Int
         get() = ring.availableBytes
@@ -64,9 +69,15 @@ class PcmStream internal constructor(
     val maxPullMs: Long
         get() = ring.maxPullMs
 
-    fun start() = ring.start()
+    fun start() {
+        PcmStreams.noteLive(kind, this)
+        ring.start()
+    }
 
-    fun stop() = ring.stop()
+    fun stop() {
+        PcmStreams.noteDead(kind, this)
+        ring.stop()
+    }
 
     /** 丢掉本地已缓冲的内容——这么旧的内容不会再上线。 */
     fun clear() = ring.clear()
@@ -104,9 +115,11 @@ object PcmStreams {
      * 不一致（车机静音）。这里只把采样率/声道与 [PcmKind] 配对。
      */
     fun open(kind: PcmKind, label: String, latency: PcmLatency = PcmLatency.TIGHT): PcmStream {
-        val rate = if (kind == PcmKind.MEDIA) AudioTapFormats.MEDIA_SAMPLE_RATE else AudioTapFormats.SPEECH_SAMPLE_RATE
-        val channels = if (kind == PcmKind.MEDIA) AudioTapFormats.MEDIA_CHANNELS else AudioTapFormats.SPEECH_CHANNELS
-        val bytesPerMs = (rate.toLong() * channels * 2 / 1000L).toInt()
+        val media = kind == PcmKind.MEDIA
+        val rate = if (media) AudioTapFormats.MEDIA_SAMPLE_RATE else AudioTapFormats.SPEECH_SAMPLE_RATE
+        val channels = if (media) AudioTapFormats.MEDIA_CHANNELS else AudioTapFormats.SPEECH_CHANNELS
+        // bytes/ms 也只从采集侧取一次：本地环容量/水位与上层节奏换算共用同一个数。
+        val bytesPerMs = if (media) AudioTapFormats.MEDIA_BYTES_PER_MS else AudioTapFormats.SPEECH_BYTES_PER_MS
         // AIDL 方法名冻结（pullCarPlay* 历史上服务 CarPlay，现 AAP / CarPlay 共用）。
         val pull = { max: Int ->
             if (kind == PcmKind.MEDIA) CoreApi.pullCarPlayAudio(max) else CoreApi.pullCarPlaySpeechAudio(max)
@@ -118,6 +131,35 @@ object PcmStreams {
             lowWatermarkBytes = bytesPerMs * latency.lowMs,
             pull = pull,
         )
-        return PcmStream(label, rate, channels, ring, pull)
+        return PcmStream(label, kind, rate, channels, bytesPerMs, ring, pull)
     }
+
+    /**
+     * 取证不变量（**只告警、不自动拆**）：一个 [PcmKind] 同时只应该有一个活跃流。
+     * system 侧采集环是**消费型**的（`pull` 即取走），两个 puller 会把同一份 PCM 分食
+     * → 两路都是短读补静音的碎音频。当前靠三重事实保证不并存：AAP 单会话单
+     * [io.github.nitsuya.aa.display.aap.AapAudioEgress]、CarPlay 建流时
+     * `slot.getAndSet(egress)?.stop()` 先停旧、`egress/ChannelOrchestrator` 的通道 XOR。
+     * 新增协议 / 允许双通道并行 / 在门面里做 fan-out 时，这条必须先上保护。
+     * 详见 docs/AUDIT_MEDIA_CAPTURE.md §6.1。
+     */
+    private val liveByKind = ConcurrentHashMap<PcmKind, PcmStream>()
+
+    internal fun noteLive(kind: PcmKind, stream: PcmStream) {
+        val prior = liveByKind.put(kind, stream)
+        if (prior != null && prior !== stream) {
+            Log.w(
+                TAG,
+                "PCM $kind has TWO live streams ('${prior.label}' + '${stream.label}') — " +
+                    "the capture ring has one consumer; both pullers will split the same PCM. " +
+                    "Check the old egress stop order / a new protocol fan-out.",
+            )
+        }
+    }
+
+    internal fun noteDead(kind: PcmKind, stream: PcmStream) {
+        liveByKind.remove(kind, stream)
+    }
+
+    private const val TAG = "AADisplay_PcmStreams"
 }

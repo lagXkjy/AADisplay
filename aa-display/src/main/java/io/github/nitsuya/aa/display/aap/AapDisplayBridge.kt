@@ -194,6 +194,7 @@ class AapDisplayBridge(
                 policy = VideoFeedPolicy(
                     testPatternFallback = false,
                     logTag = AapConsts.TAG,
+                    ownerKey = ProjectionSessionGate.OWNER_AAP,
                 ),
             )
         ) {
@@ -225,7 +226,8 @@ class AapDisplayBridge(
     private fun tearDown() {
         Log.i(AapConsts.TAG, "AapDisplayBridge tearDown")
         video = null
-        feed.disarm("aap-bridge")
+        // 画面出口是共享资源：带 owner 拆，迟到的 tearDown 不得拆掉另一路正在出画的画面。
+        feed.disarm("aap-bridge", ProjectionSessionGate.OWNER_AAP)
         session.stop(ProjectionSessionGate.OWNER_AAP, "aap-bridge")
     }
 }

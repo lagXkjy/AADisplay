@@ -65,7 +65,7 @@ internal class PcmRing(
                 available += chunk
                 off += chunk
             }
-            if (available > capacity) available = capacity
+            if (available > capacity) available = capacity // defensive: unreachable with real payload sizes (see AudioPullRing.write note)
             // Drop-to-live on the producer side: do not wait for a late Binder pull
             // to discover a full second of backlog already queued for TX.
             trimToWatermarkLocked()

@@ -106,7 +106,9 @@ class CarPlaySourceSession(
     private fun releaseHostPipeline(reason: String) {
         if (!mediaPrepared.get() && !CarPlayHostBoot.isRunning()) return
         Log.i(CarPlayConsts.TAG, "release host pipeline ($reason)")
-        feed.disarm(reason)
+        // 带 owner 拆：上面 reportOwnerLive(false) 后若另一路仍 live，聚合位不会变，
+        // 但画面出口属于那一时——不能把它的编码器 / GL attach 拆掉。
+        feed.disarm(reason, ProjectionSessionGate.OWNER_CARPLAY)
         CarPlayHostBoot.stop(reason)
         mediaPrepared.set(false)
         airplayDialed.set(false)
@@ -541,6 +543,7 @@ class CarPlaySourceSession(
                 // resolveGlCompositor 的自愈），不然只能永远停在测试图案。
                 rearmDisplay = { CarPlayHostBoot.ensureStartedSync(appContext, 5_000L) },
                 logTag = CarPlayConsts.TAG,
+                ownerKey = ProjectionSessionGate.OWNER_CARPLAY,
             ),
         )
     }
@@ -641,7 +644,7 @@ class CarPlaySourceSession(
         cancelPhoneAudioRelease()
         val (sent, bytes) = rtsp?.rtpStats() ?: (0L to 0L)
         Log.i(CarPlayConsts.TAG, "CarPlaySourceSession stop rtpSent=$sent rtpBytes=$bytes")
-        feed.disarm("session-stop")
+        feed.disarm("session-stop", ProjectionSessionGate.OWNER_CARPLAY)
         supplyFps = CarPlayConsts.DEFAULT_VIDEO_FPS
         badRateWindows = 0
         goodRateWindows = 0

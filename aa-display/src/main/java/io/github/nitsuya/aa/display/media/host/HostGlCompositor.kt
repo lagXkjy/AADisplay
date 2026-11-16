@@ -144,7 +144,6 @@ class HostGlCompositor(
     @Volatile
     private var contentLimited = false
     private var frameIntervalMs = 1_000L / HostEncodeConsts.DEFAULT_VIDEO_FPS
-    private var frameIndex = 0L
     /** Last EGL presentation time submitted to the encoder surface (ns). */
     private var lastPtsNs = 0L
 
@@ -213,7 +212,13 @@ class HostGlCompositor(
             } catch (e: Throwable) {
                 Log.e(HostEncodeConsts.TAG, "HostGlCompositor draw failed", e)
             }
-            evaluateRate()
+            // 帧率上报会直接跑协议回调（降帧 / 自适应码率策略）：它抛错不得带走这一拍
+            // 的重投递，也不得让单条 GL pump 死（画面从此冻结，门面还以为 feed=gl）。
+            try {
+                evaluateRate()
+            } catch (e: Throwable) {
+                Log.e(HostEncodeConsts.TAG, "HostGlCompositor rate report failed", e)
+            }
             if (!running.get()) return
             val nextAt = tickStart + frameIntervalMs
             val delay = (nextAt - SystemClock.uptimeMillis()).coerceAtLeast(1L)
@@ -259,6 +264,12 @@ class HostGlCompositor(
         if (!running.compareAndSet(false, true)) return
         this.densityDpi = densityDpi.coerceAtLeast(1)
         val thread = HandlerThread("carplay-gl-compose", Thread.MAX_PRIORITY).also { it.start() }
+        // 兜底：HandlerThread 无自有 UEH 时，一次未接住的抛错会走默认 handler
+        // (KillApplicationHandler) → 整个 AADisplay 进程被杀，画面 + 声音全没。
+        // 这里只记日志，代价是这一路画面停摆（下次 SETUP / GL 事件可重建）。
+        thread.uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, e ->
+            Log.e(HostEncodeConsts.TAG, "HostGlCompositor render thread uncaught", e)
+        }
         renderThread = thread
         val handler = Handler(thread.looper)
         renderHandler = handler
@@ -448,6 +459,8 @@ class HostGlCompositor(
                 try {
                     handler.removeCallbacks(renderTick)
                     releaseGl()
+                } catch (e: Throwable) {
+                    Log.w(HostEncodeConsts.TAG, "HostGlCompositor release failed", e)
                 } finally {
                     done.countDown()
                 }
@@ -744,11 +757,10 @@ class HostGlCompositor(
         }
         drawChromeLayer(hid, key, seamX, chromeFullscreen, ox, oy, lw, lh)
 
-        // Shared media clock (not frameIndex): audio RTP uses the same epoch so DiPlay
+        // Shared media clock (not a frame counter): audio RTP uses the same epoch so DiPlay
         // can keep lip-sync when audio SETUP starts after the encoder is already running.
         MediaClock.ensureRunning()
         val ptsNs = nextPresentationTimeNs()
-        frameIndex++
         window.setPresentationTime(ptsNs)
         if (window.swapBuffers()) {
             deliveredFrames.incrementAndGet()

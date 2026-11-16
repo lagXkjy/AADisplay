@@ -62,7 +62,7 @@ class FrameEgressTee {
             } catch (e: Throwable) {
                 Log.e(HostEncodeConsts.TAG, "FrameEgressTee pump failed", e)
             }
-            evaluateRate()
+            evaluateRateSafe()
             if (!running.get()) return
             val nextAt = tickStart + frameIntervalMs
             val delay = (nextAt - SystemClock.uptimeMillis()).coerceAtLeast(1L)
@@ -180,16 +180,19 @@ class FrameEgressTee {
     private fun startPumpThread() {
         val t = Thread(
             {
+                var handler: Handler? = null
                 try {
                     Looper.prepare()
-                    val handler = Handler(Looper.myLooper()!!)
+                    handler = Handler(Looper.myLooper()!!)
                     pumpHandler = handler
-                    handler.post(pumpTick)
+                    handler?.post(pumpTick)
                     Looper.loop()
                 } catch (e: Throwable) {
                     if (running.get()) Log.e(HostEncodeConsts.TAG, "FrameEgressTee pump thread died", e)
                 } finally {
-                    pumpHandler = null
+                    // 只清自己那个 handler：旧 pump 线程退出时新 pump 可能已就位，
+                    // 无条件置空会让新 pump 的 `pumpHandler ?: return` 直接退出。
+                    if (pumpHandler === handler) pumpHandler = null
                 }
             },
             "carplay-tee-pump",
@@ -221,6 +224,15 @@ class FrameEgressTee {
             )
         }
         onRateReport?.invoke(fps, actual)
+    }
+
+    /** 帧率上报走协议回调：抛错不能带走这一拍的重投递（pump 一旦不重排就永远停摆）。 */
+    private fun evaluateRateSafe() {
+        try {
+            evaluateRate()
+        } catch (e: Throwable) {
+            Log.e(HostEncodeConsts.TAG, "FrameEgressTee rate report failed", e)
+        }
     }
 
     private fun isMainLooper(): Boolean = Looper.myLooper() == Looper.getMainLooper()

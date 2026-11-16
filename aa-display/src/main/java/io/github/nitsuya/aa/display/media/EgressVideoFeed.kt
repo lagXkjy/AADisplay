@@ -10,13 +10,17 @@ import io.github.nitsuya.aa.display.media.host.HostEncodeConsts
 import io.github.nitsuya.aa.display.media.host.HostVideoEncoder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 画面出口给的**原始编码数据**：一个 AVC access unit（未加线路头、未加密、未二次编码）。
  *
- * [onAccessUnit] 的 `bytes` 来自编码器池化缓冲，**回调返回即被回收**：上层要么在回调里
- * 同步写线，要么自己复制走（含线路头时也是复制走）。`config` = CSD（avcC / SPS·PPS），
- * `key` = IDR。上层若要转码 / 重打包 / 二次编码，就在回调外做，不得再回来摸编码器。
+ * [onAccessUnit] 的 `bytes` 是编码器 drain 线程**每帧新分配**、长度恰好等于 AU 长度的数组
+ * （[io.github.nitsuya.aa.display.media.host.HostVideoEncoder] 刻意做精确分配：消费端把
+ * `bytes.size` 当 AU 长度用）。所以：要么在回调里同步写线，要么自己复制走；**不得**改数组
+ * 内容或把它当可复用的池化缓冲（将来若真池化，保留引用就会踩线）。
+ * 回调里抛出的异常由门面兜住，不会打死编码器 drain 线程。
+ * `config` = CSD（avcC / SPS·PPS），`key` = IDR。上层若要转码 / 重打包 / 二次编码，就在回调外做，不得再回来摸编码器。
  */
 fun interface AvcSink {
     fun onAccessUnit(bytes: ByteArray, ptsUs: Long, key: Boolean, config: Boolean)
@@ -29,6 +33,11 @@ class VideoFeedPolicy(
     /**
      * false = 该出口此刻正在线路上出画：门面**不得**回收 MediaCodec
      * （中途重发 CONFIG 会被严格车机（Audi）当作非法流拆链）。
+     *
+     * 默认 `true` = 允许回收。AAP 现在就用默认值：它的画面出口能在任意时刻吃 CSD
+     * （aare `VideoChannel.sendCodecConfig` + 帧自带 key 标志），历史会话未因此拆链；
+     * CarPlay（Audi / DiPlay）会，必须显式传自己的线路判据。**改这条默认值要真机 DHU 复测。**
+     * lambda 抛错时门面按 false 处理（宁可不回收，不做有风险的回收）。
      */
     val canRecaptureCodec: () -> Boolean = { true },
     /**
@@ -50,6 +59,14 @@ class VideoFeedPolicy(
     val rearmDisplay: () -> Boolean = { false },
     /** 日志归属（沿用各协议自己的 TAG）。 */
     val logTag: String = HostEncodeConsts.TAG,
+    /**
+     * 画面出口的归属者（[io.github.nitsuya.aa.display.egress.ProjectionSessionGate.OWNER_*]）。
+     *
+     * 编码器 + encoder Surface attach 和共享 Host 显示是**同一份共享资源**，所以同样受
+     * 「谁武装谁拆」约束：带 ownerKey 的 [EgressVideoFeed.disarm] 只能拆自己那一路。
+     * 空串 = 无归属（内部/遗留调用），此时 disarm 无条件生效。
+     */
+    val ownerKey: String = "",
 )
 
 /**
@@ -63,6 +80,10 @@ class VideoFeedPolicy(
  *
  * 进程内单例（`EgressMediaSource.video`）：出画互斥，协议会话重建时换 sink 即可，
  * 不需要重新 attach GL / 重建编码器。
+ *
+ * **归属门**：与 `HostDisplaySession.stop(ownerKey)` 同形——[disarm] 带 ownerKey 时只拆
+ * 「自己武装的那一路」。迟到的一路 release / tearDown 不得把正在出画那一路的编码器与
+ * GL attach 拆掉（否则画面冻结且只有下一次 [arm] 能自愈）。
  */
 class EgressVideoFeed {
     private val session = HostDisplaySessions.shared
@@ -94,8 +115,28 @@ class EgressVideoFeed {
     @Volatile
     private var rateReport: ((Int, Float) -> Unit)? = null
 
+    /** 当前画面出口的归属者；由 [arm] 从 [VideoFeedPolicy.ownerKey] 带上。 */
+    @Volatile
+    private var feedOwner = ""
+
+    /**
+     * 协议回调（[AvcSink.onAccessUnit] / [VideoFeedPolicy.onRateReport]）抛错次数——取证用：
+     * 画面冻结但编码器 / GL 都还活着 → 看这里。抛错**不会**打死编码器 drain 线程
+     * （那会永久停摆），只影响这一帧 / 这一拍。
+     */
+    private val cbFailures = AtomicLong(0)
+
     private val encoder = HostVideoEncoder { bytes, ptsUs, key, config ->
-        sink?.onAccessUnit(bytes, ptsUs, key, config)
+        val s = sink
+        if (s != null) {
+            try {
+                s.onAccessUnit(bytes, ptsUs, key, config)
+            } catch (e: Throwable) {
+                if (cbFailures.incrementAndGet() == 1L) {
+                    Log.e(policy.logTag, "video feed sink threw — frames keep flowing, first failure only", e)
+                }
+            }
+        }
     }
 
     private val tee = FrameEgressTee().apply {
@@ -132,6 +173,7 @@ class EgressVideoFeed {
         this.sink = sink
         this.policy = policy
         this.rateReport = policy.onRateReport
+        this.feedOwner = policy.ownerKey
         this.armed = true
         if (Looper.myLooper() == main.looper) {
             armMain(width, height, fps, forceFreshSurface)
@@ -197,7 +239,7 @@ class EgressVideoFeed {
         session.setPressureFps(if (next < HostEncodeConsts.DEFAULT_VIDEO_FPS) next else 0)
         main.post {
             if (!armed) return@post
-            if (!policy.canRecaptureCodec()) {
+            if (!canRecapture("setSupplyFps")) {
                 Log.w(policy.logTag, "setSupplyFps=$next deferred — wire is feeding")
                 return@post
             }
@@ -213,9 +255,19 @@ class EgressVideoFeed {
     /**
      * 拆掉画面源（会话结束 / 通道切换）：停重挂重试、解绑 GL、停 tee 与编码器。
      * 幂等；Host 显示会话的停止由协议侧另行调 `HostDisplaySession.stop`。
+     *
+     * [ownerKey] 非空时只拆自己武装的那一路；别的通道已接管画面出口则整段跳过（与
+     * `HostDisplaySession.stop` 同形，日志口径一致）。
      */
-    fun disarm(reason: String) {
+    fun disarm(reason: String, ownerKey: String = "") {
         if (!armed) return
+        if (ownerKey.isNotEmpty() && feedOwner.isNotEmpty() && feedOwner != ownerKey) {
+            Log.i(
+                policy.logTag,
+                "video feed disarm skip — armed by '$feedOwner', request '$ownerKey' reason=$reason",
+            )
+            return
+        }
         armed = false
         sink = null
         rateReport = null
@@ -232,15 +284,39 @@ class EgressVideoFeed {
             encodeH = 0
             supplyFps = 0
             dropBaseline = encoder.dropCount()
-            Log.i(policy.logTag, "video feed disarm reason=$reason")
+            Log.i(
+                policy.logTag,
+                "video feed disarm reason=$reason owner=$feedOwner cbFailures=${cbFailures.get()}",
+            )
+            feedOwner = ""
+            cbFailures.set(0)
         }
         if (Looper.myLooper() == main.looper) run.run() else main.post(run)
     }
 
     // ---- internals ----
 
+    /**
+     * 「能否回收 MediaCodec」是协议递过来的线路事实，直接在采集节拍线程 / main 上跑。
+     * 抛错时按 **false** 处理（宁可不回收，也不做有风险的回收）。
+     */
+    private fun canRecapture(reason: String): Boolean = try {
+        policy.canRecaptureCodec()
+    } catch (e: Throwable) {
+        Log.w(policy.logTag, "video feed canRecaptureCodec threw reason=$reason — treat as wire-feeding", e)
+        false
+    }
+
+    /** 帧率上报要进协议回调：抛错不得打死 GL / tee pump（与 sink 共用 [cbFailures] 计数）。 */
     private fun onRate(target: Int, actual: Float) {
-        rateReport?.invoke(target, actual)
+        val report = rateReport ?: return
+        try {
+            report(target, actual)
+        } catch (e: Throwable) {
+            if (cbFailures.incrementAndGet() == 1L) {
+                Log.e(policy.logTag, "video feed onRateReport threw (first failure only)", e)
+            }
+        }
     }
 
     private fun armMain(
@@ -255,11 +331,19 @@ class EgressVideoFeed {
         supplyFps = fps.coerceIn(1, 120)
         val gl = session.awaitCompositor(GL_WAIT_MS)
         // 线路上正在出画：绝不回收 MediaCodec（中途 CONFIG → 严格车机拆链）。
-        if (!policy.canRecaptureCodec()) {
+        if (!canRecapture("arm")) {
+            // 新协商尺寸与编码器实际尺寸不同时，画面会以旧尺寸上线直到下个回收窗口；
+            // GL 合成画布 / layout 也只在 attachEncoder 时跟随（见 docs/AUDIT_MEDIA_CAPTURE.md M6）。
+            val sizeDrift = encoder.currentFps() != 0 &&
+                !encoder.isRunningAt(encodeW, encodeH, encoder.currentFps())
             Log.w(
                 policy.logTag,
                 "video feed skip codec recycle — wire is feeding " +
-                    "feed=$feedMode glBound=${session.isEncoderBound()}",
+                    "feed=$feedMode glBound=${session.isEncoderBound()}" +
+                    if (sizeDrift) {
+                        " negotiated=${encodeW}x$encodeH but encoder runs another size" +
+                            " (see AVC encoder line) — picture stays wrong-size until next recycle"
+                    } else "",
             )
             return
         }
@@ -291,7 +375,11 @@ class EgressVideoFeed {
         val h = encodeH
         val tag = policy.logTag
         var glReady = session.awaitCompositor(GL_WAIT_MS)
-        if (!glReady && policy.rearmDisplay()) {
+        // rearmDisplay 是协议侧 lambda：抛错不得带走 main（门面自己已跑在 main 上）。
+        if (!glReady && runCatching { policy.rearmDisplay() }
+                .onFailure { Log.w(tag, "video feed policy.rearmDisplay threw", it) }
+                .getOrDefault(false)
+        ) {
             glReady = session.awaitCompositor(GL_WAIT_MS)
             if (glReady) Log.i(tag, "video feed display re-armed by policy")
         }
@@ -355,7 +443,7 @@ class EgressVideoFeed {
             if (!armed || supplyFps == 0 || encoder.currentFps() == 0) return@post
             val tag = policy.logTag
             if (available) {
-                if (!policy.canRecaptureCodec()) {
+                if (!canRecapture("gl-available")) {
                     Log.w(tag, "video feed skip GL rebind — wire is feeding")
                     return@post
                 }
@@ -372,7 +460,7 @@ class EgressVideoFeed {
     private val rebindRunnable = object : Runnable {
         override fun run() {
             if (!armed) return
-            if (!policy.canRecaptureCodec()) {
+            if (!canRecapture("rebind-retry")) {
                 Log.w(policy.logTag, "GL rebind skip — wire is feeding")
                 return
             }

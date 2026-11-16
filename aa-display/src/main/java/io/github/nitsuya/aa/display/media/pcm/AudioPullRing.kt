@@ -10,7 +10,8 @@ import kotlin.concurrent.thread
  * App-local drop-to-live ring in front of the system_server capture rings.
  *
  * The system side ([io.github.nitsuya.aa.display.xposed.audio.SystemAudioCapture])
- * already trims to ≤100 ms of content, but every consumer paces on its own wall
+ * already trims to ≤ [io.github.nitsuya.aa.display.xposed.audio.AudioTapFormats.LIVE_HIGH_MS]
+ * (60 ms) of content, but every consumer paces on its own wall
  * clock and pulled via a synchronous Binder round trip on the pacing thread — a
  * busy system_server (1–50 ms) landed directly in the audio cadence.
  *
@@ -131,7 +132,7 @@ class AudioPullRing(
                     }
                 }
                 if (got.isEmpty()) {
-                    // System ring is drop-to-live (≤100 ms): nothing new for now.
+                    // System ring is drop-to-live (≤ LIVE_HIGH_MS): nothing new for now.
                     try {
                         Thread.sleep(PULL_IDLE_MS)
                     } catch (_: InterruptedException) {
@@ -217,9 +218,13 @@ class AudioPullRing(
             }
             val free = cap - available
             if (srcLen > free) {
+                // Round drop UP to a 4-byte PCM frame so available + srcLen <= cap.
                 var drop = srcLen - free
                 val rem = drop % 4
                 if (rem != 0) drop += 4 - rem
+                // Defensive only: srcLen is already clipped to cap, so the un-rounded drop
+                // can never exceed `available`. Same shape as PcmRing (which clamps `available`
+                // afterwards instead). Keep in sync with PcmRing if either formula changes.
                 if (drop > available) drop = available - (available % 4)
                 if (drop > 0) {
                     tail = (tail + drop) % cap

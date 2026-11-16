@@ -236,7 +236,9 @@ class AapAudioEgress {
         var peak = 0
         var i = 0
         while (i + 1 < pcm.size) {
-            val s = pcm[i].toInt() or (pcm[i + 1].toInt() shl 8)
+            // Low byte must be masked, high byte sign-extends via shl: same idiom as the
+            // system-side capture peak (unmasked low byte reads e.g. 0x0AFF as 1).
+            val s = (pcm[i].toInt() and 0xff) or (pcm[i + 1].toInt() shl 8)
             val a = if (s < 0) -s else s
             if (a > peak) peak = a
             i += 2
@@ -498,7 +500,7 @@ class AapAudioEgress {
         private const val BITS = 16
         /** Watcher loop period; the re-ask cadence itself is enforced by the session. */
         private const val MEDIA_WATCH_TICK_MS = 2_000L
-        /** The system ring is drop-to-live (≤100 ms); this cap pulls whatever it holds. */
+        /** The system ring is drop-to-live (≤ 60 ms = AudioTapFormats.LIVE_HIGH_MS); this cap pulls whatever it holds. */
         private const val MEDIA_WATCH_PULL_BYTES = 64 * 1024
         /** ≈ -40 dBFS: real playback sits far above, silence/ground noise far below. */
         private const val AUDIBLE_PEAK = 32
