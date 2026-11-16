@@ -11,7 +11,6 @@ import android.content.Context
 import android.content.ContextParams
 import android.content.Intent
 import android.content.IntentFilter
-import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.Surface
@@ -44,8 +43,10 @@ import io.github.nitsuya.aa.display.xposed.hook.VdImeDisplayPin
 import io.github.nitsuya.aa.display.xposed.hook.VdMetricsMirror
 import io.github.nitsuya.aa.display.xposed.hook.VdOrientationFill
 import io.github.nitsuya.aa.display.xposed.util.Instances
+import io.github.nitsuya.aa.display.xposed.util.crashGuard
 import io.github.nitsuya.aa.display.xposed.util.log
 import io.github.nitsuya.aa.display.xposed.util.logDebug
+import io.github.nitsuya.aa.display.xposed.util.SafeHandler
 
 import io.github.nitsuya.aa.display.xposed.util.CommonContextWrapper
 import java.util.concurrent.ConcurrentHashMap
@@ -113,7 +114,7 @@ class CoreManagerService private constructor() : ICoreManager.Stub() {
         )
 
         private var mLockedDisplayProfile: DisplayProfile? = null
-        private val mMainHandler = Handler(Looper.getMainLooper())
+        private val mMainHandler = SafeHandler(Looper.getMainLooper())
 
         private fun persistVdDensityDpi(dpi: Int): Boolean {
             if (!hasSystemContext) {
@@ -1027,9 +1028,8 @@ class CoreManagerService private constructor() : ICoreManager.Stub() {
         try {
             val adapter = systemContext.getSystemService(BluetoothManager::class.java)?.adapter
             if (adapter == null || !adapter.isEnabled) return
-            val wanted = BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE
-            if (adapter.scanMode == wanted) return
-            val ok = invokeSetScanMode(adapter, wanted)
+            if (adapter.scanMode == BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE) return
+            val ok = invokeSetScanMode(adapter)
             log(TAG, "armBluetoothDiscoverable ok=$ok scanMode=${adapter.scanMode}")
         } catch (e: Throwable) {
             log(TAG, "armBluetoothDiscoverable failed ${e.message}")
@@ -1071,24 +1071,25 @@ class CoreManagerService private constructor() : ICoreManager.Stub() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun invokeSetScanMode(adapter: BluetoothAdapter, mode: Int): Boolean {
+    private fun invokeSetScanMode(adapter: BluetoothAdapter): Boolean {
         val methods = adapter.javaClass.methods.filter { it.name == "setScanMode" }
         for (m in methods.sortedBy { it.parameterTypes.size }) {
             val pts = m.parameterTypes
             val invoked = runCatching {
                 when {
                     pts.size == 1 && pts[0] == Integer.TYPE ->
-                        m.invoke(adapter, mode)
+                        m.invoke(adapter, BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE)
                     pts.size == 2 && pts[0] == Integer.TYPE && pts[1] == Integer.TYPE ->
-                        m.invoke(adapter, mode, 300)
+                        m.invoke(adapter, BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE, 300)
                     else -> null
                 }
             }.getOrNull()
-            if (invoked == true || adapter.scanMode == mode) return true
+            if (invoked == true || adapter.scanMode == BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE) return true
         }
-        return adapter.scanMode == mode
+        return adapter.scanMode == BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE
     }
 
+    @SuppressLint("MissingPermission")
     @RequiresPermission(Manifest.permission.ACCESS_FINE_LOCATION)
     @Suppress("DEPRECATION")
     private fun preferCellularOverUnvalidatedWifiUnlocked() {
@@ -1443,14 +1444,18 @@ class CoreManagerService private constructor() : ICoreManager.Stub() {
     }
 }
 
-/** Main-thread coroutine shorthand (singleton service, process-lifetime scope). */
+/**
+ * Main-thread coroutine shorthand (singleton service, process-lifetime scope).
+ * [crashGuard] is mandatory: an uncaught exception here would run
+ * `RuntimeInit.KillApplicationHandler` → `killProcess(myPid())` on system_server.
+ */
 @OptIn(DelicateCoroutinesApi::class)
 private fun runMain(block: suspend CoroutineScope.() -> Unit) =
-    GlobalScope.launch(Dispatchers.Main, block = block)
+    GlobalScope.launch(Dispatchers.Main + crashGuard, block = block)
 
 /** IO-thread coroutine shorthand (singleton service, process-lifetime scope). */
 @OptIn(DelicateCoroutinesApi::class)
 private fun runIO(block: suspend CoroutineScope.() -> Unit) =
-    GlobalScope.launch(Dispatchers.IO, block = block)
+    GlobalScope.launch(Dispatchers.IO + crashGuard, block = block)
 
 

@@ -627,6 +627,7 @@ xposed/carplay/  → 仅 system_server 能力，经 ICoreManager 门控
 14. 不要在 App 进程申请 Magisk `su`。
 15. 新钩子：仅 system_server / 本模块需要时 `object` + `BaseHook`，`tagName` = `AAD_*`。
 16. CarPlay **协议**不进 system_server（系统侧仅 `CarPlayAudioCapture` / `CarPlayProcessBoost` / `CarPlayBootArm`，会话门控）；出画 AAP XOR CarPlay（Host GL 独占）。
+17. **system_server 侧异常隔离**：系统侧的 Handler 一律 `xposed/util/SafeHandler`，协程 scope / `runMain` / `runIO` 一律带 `xposed/util/crashGuard`。原因硬：`Looper.loop()` 只 rethrow，`RuntimeInit.commonInit` 给每个 zygote 进程（含 system_server）装 `KillApplicationHandler`，其 `finally` = `killProcess(myPid())` —— 一个漏抛就软重启，本模块开机即注入则每次开机重演。钩子由 `hookBefore` / `hookAfter` 自带 try；`ITaskStackListener` 经 binder 中介不致命；**裸 `Thread { }` 主体不在覆盖范围内**（见 [AUDIT_MINIMAL_CODE.md](AUDIT_MINIMAL_CODE.md) §K 遗留）。
 
 ---
 

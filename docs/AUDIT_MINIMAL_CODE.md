@@ -182,3 +182,35 @@ RENDER 升级链路不可达；同时 11ac603 的溢出恢复（force rearm）�
 ### J-D. 结论
 
 本轮净删 ~230 行死代码 + lint 卫生 15 项清零。无结构性冗余、无泄漏新路径。真机回归重点：① AAP 静默关流（I 轮行为变化）② CarPlay 分屏 chrome（withTranslation 块）③ AAP 会话持锁（4h 超时）。
+
+## K. 2026-11 末轮：system_server 崩溃半径（✅ K1–K6 已落地）
+
+方法：把 system_server 侧**所有执行入口**清点一遍——协程 scope / `GlobalScope`、`Handler` 构造点（主 looper + 自有 HandlerThread）、钩子与 binder 回调——再对照平台源码定后果：`Looper.loopOnce()` 对 `dispatchMessage` 的异常只 rethrow（`android/os/Looper.java`），而 `RuntimeInit.commonInit()` 给**每个 zygote 进程（含 system_server）**装 `KillApplicationHandler`，其 `finally` = `Process.killProcess(myPid()); System.exit(10)`（`com/android/internal/os/RuntimeInit.java`）。→ 一个漏抛 = 软重启；本模块开机即注入，确定性抛错每次开机重演。
+
+### K-A. 落地
+
+| # | 位置 | 内容 | 状态 |
+|---|------|------|------|
+| K1 | `xposed/util/CrashGuard.kt`（新） | `SafeHandler`（覆写 `dispatchMessage` —— Runnable / token 消息 / `handleMessage` 的唯一漏斗）+ `crashGuard`（`CoroutineExceptionHandler`），统一日志标签 `AAD_CrashGuard` | ✅ |
+| K2 | `xposed/CoreManagerService.kt` | `runMain` / `runIO`（`GlobalScope`，全模块系统侧协程入口）加 `crashGuard`；`mMainHandler` → `SafeHandler` | ✅ |
+| K3 | `ui/aa/split/SplitDisplayController.kt` | `scope` 加 `crashGuard`；`mHandler` → `SafeHandler` ⇒ 本文件 + 各协作类（`SplitLaunchRestore` / `SplitOwnership` / `SplitImeController` / `SplitVdLifecycle` / `SplitPresentationGuard` / `SplitHidChromeController` / `SplitLockedPeelController` / `SplitTaskStackListener`）**40+ 个 post / postDelayed / postAtTime 点零改动收口** | ✅ |
+| K4 | `ui/window/DisplaySessionPolicy.kt` | `mMainScope` 加 `crashGuard`（`mPolicyScope` 早已有 handler，不动） | ✅ |
+| K5 | `xposed/cluster/ClusterArtStore`（主 + art 线程）、`ClusterLyricMirror`、`xposed/carplay/CarPlayBootArm` / `CarPlayProcessBoost` / `ThreadRealtimeBoost` / `CarPlayAudioCapture`、`xposed/hook/PhoneHidRedirect`（3 处） | 系统侧 12 个 Handler 构造点全换 `SafeHandler`（8 个 system_server 主 looper + 4 个自有 HandlerThread）；顺带清 3 处失效 `android.os.Handler` import | ✅ 每处 1 行 |
+| K6 | `xposed/carplay/CarPlayBootArm.kt` | `tryArm` 重试封顶：`ARM_RETRY_MAX=4` + 退避 2/4/8/16s，超限只记一行并等下一次触发广播（BT ON / user-unlock / pkg-replace）。此前失败路径把 `lastArmElapsed` 清 0 ⇒ 连 1.5s debounce 都失效，system_server **每 2s 永久**尝试拉 FGS（用户 force-stop 后依旧尝试） | ✅ |
+
+净变化：1 个新小文件 + 9 个文件各 1–2 行；happy path 行为不变。`assembleDebug` / `assembleRelease` 通过，`lintDebug` **仍 44**（分布不变）。
+
+### K-B. 未覆盖（留档，须单独过全局链路评估）
+
+| # | 位置 | 说明 |
+|---|------|------|
+| K7 | `CarPlayAudioCapture` media / speech reader（`Thread { }` 主体） | `record.read` 已 try，但**环写 + 峰值扫描 + `buf.copyOf` 在 try 之外** → 抛错同样 `killProcess`。补 try 属行为面改动，待评估 |
+| K8 | `CarPlayAudioCapture.enableLocked` 失败 rearm 的 `Thread { Thread.sleep… }` | 同上；有 `REARM_MIN_GAP_MS` + `desired` 门，非无限循环 |
+| K9 | `DisplaySessionPolicy.interactiveMonitor.onReceive` | 系统 Receiver 派发不经我们的 Handler；体内 `keepVirtualDisplayAwake` / MIUI 写 / `acquireMonitor` 已各自 try，但仍有裸路径（`aaPaneDisplayIds()` 等）。要收口须包整个 `onReceive` |
+| K10 | `SplitTaskStackListener`（`ITaskStackListener.Stub`） | **不致命**：binder 把 `RuntimeException` 转成「Uncaught exception from API call」回传调用方，不杀进程 ⇒ 未包（仅噪音日志） |
+| K11 | `CoreManagerService.onCreateSplitDisplay` 里 `SplitDisplayController { try…finally }` | `crashGuard` 只吞崩溃，**没有**改变失败语义：`mSplitController` 在 `onConnected` 之前就已赋值，`createVirtualDisplay` 抛错后留下半成品控制器（之后走「软重连」分支可重新 `notifyDisplayAvailable` 自愈，但若 VD 从未建成则无自愈路径）。失败语义修复属下一轮 |
+
+真机回归要点：
+1. 装模块 + 重启，logcat 过滤 `AAD_CrashGuard` —— 正常会话应**零命中**；一旦命中，说明原先会软重启、现在已降级为可观测日志。
+2. CarPlay 通道下把本 App force-stop：开机 arm 至多重试 4 次（2/4/8/16s）后静默，等 BT ON / 解锁 / 重装才再试（不再 2s 一次刷 system_server）。
+3. 分屏 / 触控 / IME / Recent / 仪表歌词等原有路径行为不变（Handler 只多一层 try，消息与 token 语义未改）。

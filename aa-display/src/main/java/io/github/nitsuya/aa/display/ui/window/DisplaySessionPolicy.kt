@@ -18,6 +18,7 @@ import io.github.nitsuya.aa.display.ui.aa.split.SplitDisplayController
 import io.github.nitsuya.aa.display.xposed.hook.AndroidHook
 import io.github.nitsuya.aa.display.xposed.hook.PhoneHidRedirect
 import io.github.nitsuya.aa.display.xposed.hook.VdDensityPin
+import io.github.nitsuya.aa.display.xposed.util.crashGuard
 import io.github.nitsuya.aa.display.xposed.util.Instances
 import io.github.nitsuya.aa.display.xposed.util.log
 import io.github.nitsuya.aa.display.xposed.util.logDebug
@@ -136,7 +137,7 @@ class DisplaySessionPolicy(
             CoroutineExceptionHandler { _, t -> log(TAG, "policy loop crashed:", t) }
     )
     /** Delay-destroy countdown on Main; shared so repeated arming reuses one scope. */
-    private val mMainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val mMainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main + crashGuard)
     /** Last destroy callback, kept so a secondary-egress stop can re-arm the countdown. */
     @Volatile
     private var mPendingDestroySucceed: (() -> Unit)? = null

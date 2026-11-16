@@ -5,7 +5,6 @@ import android.content.Context
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
-import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import io.github.nitsuya.aa.display.util.AvMediaArbiter
@@ -13,6 +12,7 @@ import io.github.nitsuya.aa.display.util.MusicAppClassifier
 import io.github.nitsuya.aa.display.xposed.CoreManagerService
 import io.github.nitsuya.aa.display.xposed.util.log
 import io.github.nitsuya.aa.display.xposed.util.logDebug
+import io.github.nitsuya.aa.display.xposed.util.SafeHandler
 
 /**
  * Mirrors the playing preferred music [MediaController] into [ClusterLyricStore].
@@ -56,7 +56,7 @@ object ClusterLyricMirror {
      */
     private const val CONNECT_PLAYER_LOCK_MS = 20_000L
 
-    private val handler = Handler(Looper.getMainLooper())
+    private val handler = SafeHandler(Looper.getMainLooper())
 
     @Volatile
     private var started = false

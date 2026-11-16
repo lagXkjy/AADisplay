@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import io.github.nitsuya.aa.display.xposed.util.log
 import io.github.nitsuya.aa.display.xposed.util.logDebug
+import io.github.nitsuya.aa.display.xposed.util.SafeHandler
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -50,7 +51,7 @@ object CarPlayProcessBoost {
         activityManager = context.getSystemService(ActivityManager::class.java)
         val t = HandlerThread("aad-cp-proc-boost").also { it.start() }
         thread = t
-        handler = Handler(t.looper)
+        handler = SafeHandler(t.looper)
         log(TAG, "installed (idle)")
     }
 

@@ -14,6 +14,7 @@ import android.os.Process
 import io.github.nitsuya.aa.display.xposed.CoreManagerService
 import io.github.nitsuya.aa.display.xposed.util.log
 import io.github.nitsuya.aa.display.xposed.util.logDebug
+import io.github.nitsuya.aa.display.xposed.util.SafeHandler
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -222,7 +223,7 @@ object CarPlayAudioCapture {
         pruneArmingStateLocked()
 
         val threads = HandlerThread("aad-cp-audio-capture").also { it.start() }
-        val handler = Handler(threads.looper)
+        val handler = SafeHandler(threads.looper)
         var mediaRec: AudioRecord? = null
         var speechRec: AudioRecord? = null
         var policy: Any? = null

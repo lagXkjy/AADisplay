@@ -7,7 +7,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.os.Process
@@ -15,6 +14,7 @@ import io.github.nitsuya.aa.display.egress.EgressChannel
 import io.github.nitsuya.aa.display.carplay.CarPlayConsts
 import io.github.nitsuya.aa.display.util.EgressChannelMirror
 import io.github.nitsuya.aa.display.xposed.util.log
+import io.github.nitsuya.aa.display.xposed.util.SafeHandler
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -50,10 +50,19 @@ object CarPlayBootArm {
         "io.github.nitsuya.aa.display.carplay.CarPlayProjectionService"
     private const val DEBOUNCE_MS = 1_500L
     private const val RETRY_MS = 2_000L
+    /**
+     * Arm retries are bounded: a persistently refused FGS start (user force-stop, OEM
+     * background-activity block) used to re-post every 2 s forever **from system_server** —
+     * and the failure path cleared [lastArmElapsed], so not even the debounce limited it.
+     * After [ARM_RETRY_MAX] attempts we wait for the next real trigger (BT ON / unlock /
+     * package replace) with backoff up to [ARM_RETRY_CAP_MS].
+     */
+    private const val ARM_RETRY_MAX = 4
+    private const val ARM_RETRY_CAP_MS = 60_000L
 
     private val installed = AtomicBoolean(false)
     private val lastArmElapsed = AtomicLong(0L)
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler = SafeHandler(Looper.getMainLooper())
     private var receiver: BroadcastReceiver? = null
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
@@ -106,7 +115,7 @@ object CarPlayBootArm {
         mainHandler.postDelayed({ tryArm(app, "install-retry") }, RETRY_MS)
     }
 
-    private fun tryArm(app: Context, reason: String) {
+    private fun tryArm(app: Context, reason: String, retry: Int = 0) {
         if (!isCarPlayChannelSelected(app)) {
             return
         }
@@ -130,8 +139,15 @@ object CarPlayBootArm {
             log(TAG, "start FGS reason=$reason")
         } catch (e: Throwable) {
             lastArmElapsed.set(0L)
-            log(TAG, "start FGS failed reason=$reason", e)
-            mainHandler.postDelayed({ tryArm(app, "$reason-retry") }, RETRY_MS)
+            log(TAG, "start FGS failed reason=$reason retry=$retry", e)
+            if (retry < ARM_RETRY_MAX) {
+                val delay = (RETRY_MS shl retry).coerceAtMost(ARM_RETRY_CAP_MS)
+                mainHandler.postDelayed({
+                    tryArm(app, "$reason-r${retry + 1}", retry + 1)
+                }, delay)
+            } else {
+                log(TAG, "arm retries exhausted after $ARM_RETRY_MAX — waiting for next trigger")
+            }
         } finally {
             android.os.Binder.restoreCallingIdentity(token)
         }

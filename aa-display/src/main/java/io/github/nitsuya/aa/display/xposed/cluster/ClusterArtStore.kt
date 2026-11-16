@@ -14,6 +14,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.Settings
 import io.github.nitsuya.aa.display.xposed.util.log
 import io.github.nitsuya.aa.display.xposed.util.logDebug
+import io.github.nitsuya.aa.display.xposed.util.SafeHandler
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -50,13 +51,13 @@ object ClusterArtStore {
     private const val METADATA_KEY_ART_URI = "android.media.metadata.ART_URI"
     private const val METADATA_KEY_DISPLAY_ICON_URI = "android.media.metadata.DISPLAY_ICON_URI"
 
-    private val handler = Handler(Looper.getMainLooper())
+    private val handler = SafeHandler(Looper.getMainLooper())
 
     private val artThread: HandlerThread by lazy {
         HandlerThread("aad-cluster-art").apply { start() }
     }
 
-    private val artHandler: Handler by lazy { Handler(artThread.looper) }
+    private val artHandler: Handler by lazy { SafeHandler(artThread.looper) }
 
     @Volatile
     private var pendingClearMediaId: String? = null

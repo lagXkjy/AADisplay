@@ -10,7 +10,6 @@ import android.graphics.Point
 import android.graphics.RectF
 import android.hardware.display.VirtualDisplay
 import android.os.Binder
-import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
@@ -25,9 +24,11 @@ import io.github.nitsuya.aa.display.util.MusicAppClassifier
 import io.github.nitsuya.aa.display.util.PmCaches
 import io.github.nitsuya.aa.display.xposed.CoreManagerService
 import io.github.nitsuya.aa.display.xposed.hook.VdDensityPin
+import io.github.nitsuya.aa.display.xposed.util.crashGuard
 import io.github.nitsuya.aa.display.xposed.util.Instances
 import io.github.nitsuya.aa.display.xposed.util.log
 import io.github.nitsuya.aa.display.xposed.util.logDebug
+import io.github.nitsuya.aa.display.xposed.util.SafeHandler
 import io.github.nitsuya.aa.display.xposed.util.tryOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,8 +80,8 @@ class SplitDisplayController(
     internal val hidChrome = SplitHidChromeController(this)
     internal val ime = SplitImeController(this)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    internal val mHandler = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + crashGuard)
+    internal val mHandler = SafeHandler(Looper.getMainLooper())
 
     var mWidth: Int = 0
         private set

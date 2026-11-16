@@ -2,7 +2,6 @@ package io.github.nitsuya.aa.display.xposed.hook
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.os.Handler
 import android.os.Looper
 import android.os.ServiceManager
 import android.os.SystemClock
@@ -22,6 +21,7 @@ import io.github.nitsuya.aa.display.xposed.CoreManagerService
 import io.github.nitsuya.aa.display.xposed.util.Instances
 import io.github.nitsuya.aa.display.xposed.util.log
 import io.github.nitsuya.aa.display.xposed.util.logDebug
+import io.github.nitsuya.aa.display.xposed.util.SafeHandler
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 
@@ -99,7 +99,7 @@ object PhoneHidRedirect {
     private var lastSuppressUptime = 0L
     private var lastPointerActivityUptime = 0L
     private var lastTargetDisplayId = -1
-    private val cursorIdleHandler = Handler(Looper.getMainLooper())
+    private val cursorIdleHandler = SafeHandler(Looper.getMainLooper())
     private val cursorIdleHideRunnable = Runnable { maybeHideCursorOnIdle() }
     /** Absolute pointer sample (some BT stacks omit AXIS_RELATIVE_*). */
     private var lastAbsSampleValid = false
@@ -407,7 +407,7 @@ object PhoneHidRedirect {
                     maybeEnableHidForExternalPointer("device-chg:$deviceId")
                 }
             }
-            im.registerInputDeviceListener(listener, Handler(Looper.getMainLooper()))
+            im.registerInputDeviceListener(listener, SafeHandler(Looper.getMainLooper()))
             deviceListenerRegistered = true
             log(TAG, "InputDeviceListener registered for lazy HID")
         }.onFailure { log(TAG, "InputDeviceListener register failed", it) }
@@ -650,7 +650,7 @@ object PhoneHidRedirect {
             }
         }
         // Re-apply pointer after a short delay once viewports may exist.
-        android.os.Handler(Looper.getMainLooper()).postDelayed({
+        SafeHandler(Looper.getMainLooper()).postDelayed({
             if (sessionLive) {
                 suppressOsPointerSprite(force = true)
                 invokeForceHideCursor(true)

@@ -5,6 +5,7 @@ import android.os.HandlerThread
 import android.os.Process
 import io.github.nitsuya.aa.display.xposed.util.log
 import io.github.nitsuya.aa.display.xposed.util.logDebug
+import io.github.nitsuya.aa.display.xposed.util.SafeHandler
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -37,7 +38,7 @@ object ThreadRealtimeBoost {
         if (!installed.compareAndSet(false, true)) return
         val t = HandlerThread("aad-thread-rt-boost").also { it.start() }
         thread = t
-        handler = Handler(t.looper)
+        handler = SafeHandler(t.looper)
         log(TAG, "installed (URGENT_AUDIO/−19)")
     }
 
