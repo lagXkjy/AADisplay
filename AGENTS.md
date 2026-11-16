@@ -207,7 +207,7 @@ Debug 联调可 `adb install -r aa-display/build/outputs/apk/debug/aa-display-*.
 
 ### 新增出画协议（扩展入口）
 
-1. 新协议包（参考 `carplay/` / `aap/`：协议 / FGS / 状态 UI）；**取画 / 取声只经 `media/EgressMediaSource`**：画面 `video.arm(sink, w, h, fps, policy)` 拿原始 AVC AU，声音 `openPcm(kind, …)` 拿原始 PCM，之后线路打包 / 二次编码在协议侧；显示武装用 `media/host/HostDisplaySession`（boot / resize / dpi）。协议栈只跑在 App 进程，不进 system_server，也**不得**直接 new `HostVideoEncoder` / `AudioPullRing` 或调 `CoreApi.pullCarPlay*Audio`
+1. 新协议包（参考 `carplay/` / `aap/`：协议 / FGS / 状态 UI）；**取画 / 取声只经 `media/EgressMediaSource`**：画面 `video.arm(sink, w, h, fps, policy)` 拿原始 AVC AU，声音 `openPcm(kind, …)` 拿原始 PCM，之后线路打包 / 二次编码在协议侧；显示武装用 `media/host/HostDisplaySession`（boot / resize / dpi）。协议栈只跑在 App 进程，不进 system_server，也**不得**直接 new `HostVideoEncoder` / `AudioPullRing` 或调 `CoreApi.pullCarPlay*Audio`。**两条必须遵守的门面契约**：`VideoFeedPolicy.ownerKey` 用自己在 `ProjectionSessionGate` 的 owner，`disarm(reason, ownerKey)` 同带（画面出口是进程单例，**谁武装谁拆**，否则会被别路拆或拆掉别路）；一个 `PcmKind` 同时**只有一个 puller**（system 侧环是消费型，两 puller 会分食同一 PCM），并存时门面会打 `AADisplay_PcmStreams` WARN。详见 [docs/AUDIT_MEDIA_CAPTURE.md](docs/AUDIT_MEDIA_CAPTURE.md) §6
 2. `egress/EgressChannel.kt` 加通道常量（不复用退役 id；**不动** files 文件名 / 既有数值 id）；经 `reportEgressChannel` 同步 `/data/system/aadisplay_egress_channel`；`xposed/carplay/CarPlayBootArm` 若需后台 arm 再补镜像读取
 3. FGS companion 实现 `egress/ProjectionEgress`（`channelId` / `isArmed` / `arm` / `stopAndAwait` / `finishHost`）并注册进 `ProjectionEgressRegistry` —— `ChannelOrchestrator` 切换/互斥编排自动生效，无需改 `when`
 4. `egress/ProjectionSessionGate` 加 owner key（参 `OWNER_AAP`）；AIDL `reportCarPlaySessionLive` 名称冻结复用
@@ -256,6 +256,7 @@ Debug 联调可 `adb install -r aa-display/build/outputs/apk/debug/aa-display-*.
 | 音视频单发声 / 三源仪表 | `util/AvMediaArbiter.kt`、`util/MusicAppClassifier.kt`；`SplitBuriedPlayback` |
 | **仪表歌词换句 / 0:00 / 跳秒（试验备忘）** | [docs/CLUSTER_LYRIC_CLOCK.md](docs/CLUSTER_LYRIC_CLOCK.md) |
 | 底层画面 / PCM 取数（门面） | `media/EgressMediaSource.kt`；`media/EgressVideoFeed.kt`（`AvcSink` / `VideoFeedPolicy`）；`media/pcm/PcmStream.kt` |
+| **画面 / 音频采集链审计（拆分后分块）** | [docs/AUDIT_MEDIA_CAPTURE.md](docs/AUDIT_MEDIA_CAPTURE.md)：`media/` + `media/pcm` + `xposed/audio/` 逐项确认清单、已落地的**画面出口归属门**与 **pump / 门面 崩溃半径收口**、不变量清单、真机日志基线与留观项 |
 | 车机画面与触控（AAP/CP） | `media/host`（`HostDisplaySession` / `HostGlCompositor` / `HostInputBridge`）、`aap/AapDisplayBridge`、`carplay/CarPlayHostBoot` |
 | 车机画面与触控（遗留 Car SDK 壳） | **已删除**；见 [docs/GEARHEAD_LEGACY.md](docs/GEARHEAD_LEGACY.md) |
 | 显示会话策略（Delay Destroy / keep-awake） | `ui/window/DisplaySessionPolicy.kt` |

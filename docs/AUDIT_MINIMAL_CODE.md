@@ -232,3 +232,13 @@ RENDER 升级链路不可达；同时 11ac603 的溢出恢复（force rearm）�
 1. **CarPlay 屏与音频的时钟域不同**：屏帧头用墙钟 NTP 32.32（MIB3 丢相对时间帧，DiPlay 会自愈但原厂不会）；PCM 音频 RTP 从 `MediaClock` 播种；AAC 每条流从 0 起（MainAudio claim 比画面晚 ~2 s，从 `MediaClock` 播种会被 Audi 整条压住）。三者只在「AVC PTS + AAP 音频 ts + PCM 播种」上同域，其余靠车机 `latencyMs` / `audioLatencyMs` 缓冲吸收。属既有协议外参设计，已在 `MediaClock` KDoc 列表化，防后人按「共享 epoch」想当然改坏。
 2. `HostVideoEncoder` 的 **buffer-input 回退**（Java 逐像素 ARGB→NV12，慢）与 `FrameEgressTee` 每帧 `drawColor(BLACK)`：前者是 Surface 输入不可用时的安全网（含自身 `AVC worker … convertAvg=` 取证），后者是 OEM 缓冲环闪旧帧的防护。删任一条 = 削掉已验证的回退/防护，不做。
 3. `EgressVideoFeed` 的 `ARM_SYNC_WAIT_MS=8s` 同步等 main 上 codec 动作：超时只打「audio may lead video」不 abort——已有取证，无更优的最小改法。
+
+---
+
+## M 轮（画面 / 音频采集块）另开一卷
+
+采集块（`media/` + `media/pcm/` + `xposed/audio/` + 协议取数边界）的终审放在
+[docs/AUDIT_MEDIA_CAPTURE.md](AUDIT_MEDIA_CAPTURE.md)：条目编为 M1–M7 / A1–A2 / D1–D7，
+含已核对清单、本轮已落地（§9）、刻意不改与留观清单、真机日志基线。本卷的 I / J / K / L
+结论仍按原处引用（`AUDIT_MEDIA_CAPTURE.md` 内一律用 `I3` / `J-B` / `K2` 这类旧编号回指，
+不复述、不搬表，避免两处真相）。
