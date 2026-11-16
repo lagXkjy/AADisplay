@@ -38,6 +38,13 @@ class AapAudioEgress {
     @Volatile private var mediaWatcher: Thread? = null
 
     /**
+     * A/V 同步探针：最新视频 pts（µs，MediaClock 域）的读取器（由 session 接到
+     * [AapDisplayBridge.lastVideoPtsUs]）。周期日志用 ts 相减出真实 A/V 偏移。
+     */
+    @Volatile
+    var videoPtsRef: (() -> Long)? = null
+
+    /**
      * Fired from the watcher thread when the phone is audible but the car hasn't granted
      * media focus. The session re-requests AUDIO_FOCUS_GAIN at a patient cadence.
      */
@@ -443,13 +450,17 @@ class AapAudioEgress {
                 channel.sendPcm(packet, 10, bytesPerPacket, tsUs)
                 packets++
                 if (packets <= 3 || packets % 500 == 0) {
+                    // avMs: newest video pts minus this audio packet's ts, both on the shared
+                    // MediaClock — the phone-side A/V content offset the head unit receives
+                    // (positive = audio content older = the driver hears audio lag).
+                    val avMs = (videoPtsRef?.invoke() ?: 0L - tsUs) / 1_000L
                     Log.i(
                         AapConsts.TAG,
                         "AapAudio ${profile.label} pkt=$packets pulled=${pulledTotal / 1024}KB " +
                             "underflow=${channel.underflows} dropped=${channel.droppedChunks} " +
                             "avail=${profile.pcm.availableBytes}B ringDrop=${profile.pcm.droppedBytes}B " +
                             "slowPulls=${profile.pcm.slowPulls} maxPullMs=${profile.pcm.maxPullMs}ms " +
-                            "pacingMisses=$pacingMisses",
+                            "pacingMisses=$pacingMisses avMs=$avMs",
                     )
                 }
                 nextPacketAt += PACKET_INTERVAL_NS

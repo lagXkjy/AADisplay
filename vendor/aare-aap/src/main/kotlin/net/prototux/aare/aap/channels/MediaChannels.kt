@@ -171,7 +171,8 @@ abstract class MediaSinkChannel(service: Service, name: String, private val code
      * Sends a DATA message. [buf] must have 10 bytes of headroom before [offset] (id + timestamp),
      * which this fills in so the payload is never copied.
      */
-    protected fun sendData(buf: ByteArray, offset: Int, length: Int, timestampUs: Long, priority: Int, onSent: (() -> Unit)? = null) {
+    protected fun sendData(buf: ByteArray, offset: Int, length: Int, timestampUs: Long, priority: Int, onSent: (() -> Unit)? = null,
+                           onDropped: (() -> Unit)? = null) {
         val start = offset - 10
         require(start >= 0) { "need 10 bytes of headroom" }
         buf[start] = (MediaMsg.DATA shr 8).toByte()
@@ -182,7 +183,7 @@ abstract class MediaSinkChannel(service: Service, name: String, private val code
         noteAttempt()
         if (ackless) unacked.set(0)
         val plain = if (start == 0) buf else buf.copyOfRange(start, offset + length)
-        session.sendRaw(id, plain, length + 10, priority = priority, onSent = onSent)
+        session.sendRaw(id, plain, length + 10, priority = priority, onSent = onSent, onDropped = onDropped)
     }
 
     protected fun sendCodecConfigData(data: ByteArray, offset: Int, length: Int, priority: Int) {
@@ -491,7 +492,12 @@ class AudioChannel(service: Service, private val listener: Listener? = null) :
     fun sendPcm(buf: ByteArray, offset: Int, length: Int, timestampUs: Long): Boolean {
         if (!started) return false
         if (!ackless && unacked.get() >= maxUnacked + SLACK) { droppedChunks++; noteAttempt(); return false }
-        sendData(buf, offset, length, timestampUs, Priority.AUDIO)
+        // The session's write queue is shared with video on one socket; a stalled link (re-plug
+        // settle, buffer bloat) parks audio frames there past their real-time stamp. The loop
+        // drops them to live — un-ack on the way out so the window stays honest, count the
+        // attempt like a send-side drop so ack-stall detection still sees the traffic.
+        sendData(buf, offset, length, timestampUs, Priority.AUDIO,
+            onDropped = { droppedChunks++; noteAttempt(); if (!ackless) unacked.decrementAndGet() })
         return true
     }
 

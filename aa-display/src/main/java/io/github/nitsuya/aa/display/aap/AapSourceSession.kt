@@ -37,6 +37,7 @@ import io.github.nitsuya.aa.display.media.host.HostAppPickerOverlay
 import io.github.nitsuya.aa.display.carplay.CarPlayConsts
 import io.github.nitsuya.aa.display.media.host.HostInputBridge
 import io.github.nitsuya.aa.display.media.host.HostRecentsOverlay
+import io.github.nitsuya.aa.display.media.host.MediaClock
 import io.github.nitsuya.aa.display.media.host.TouchGestureClock
 import io.github.nitsuya.aa.display.media.host.buildMultiPointerEvent
 import io.github.nitsuya.aa.display.egress.ProjectionSessionGate
@@ -173,6 +174,8 @@ class AapSourceSession(
         // is still audible: ask again at a patient cadence instead of going silent until
         // reconnect (many HUs never re-grant after a source change back to Android Auto).
         audioEgress.onMediaAudible = { requestMediaFocusForAudibleMedia() }
+        // A/V 探针：音频周期日志用最新视频 pts 相减出真实偏移（display 建立后生效）。
+        audioEgress.videoPtsRef = { display?.lastVideoPtsUs ?: 0L }
     }
     private val nowPlaying = AapNowPlaying()
     private val inputKeys = AapInputKeys(app)
@@ -233,6 +236,10 @@ class AapSourceSession(
         reportLive(false)
         inputHandler.removeCallbacksAndMessages(null)
         inputHandler.post { TouchGestureClock.reset() }
+        // quitSafely lets the queued reset run first, then retires the looper: each
+        // session creates its own "aap-input" thread and stop() is terminal, so without
+        // this every reconnect would leave one idle HandlerThread behind.
+        inputThread.quitSafely()
         onStatus("已停止")
     }
 
@@ -904,6 +911,15 @@ class AapSourceSession(
             // GL/encoder/VD pipeline racing the cleanup's `display = null`.
             main.post {
                 if (!running.get() || detached || videoCh !== activeVideo) return@post
+                // Stream start = A/V t=0: anchor the shared media clock HERE, not in the
+                // audio pump. MediaClock.ensureRunning is a first-caller-wins CAS and the
+                // media pump starts on focus grant (reader thread) ~20 ms before the GL /
+                // encoder arm below — that anchored t=0 before the first video frame, whose
+                // pts then carried the whole GL+C2 cold-start + app-launch delay (1–2 s)
+                // while audio started at t≈0, so the head unit (first-packet-t0 semantics)
+                // placed the streams off by that race amount. Re-anchoring on every
+                // onVideoStart keeps both streams at t≈0 like CarPlay's RECORD arm.
+                MediaClock.reset()
                 val bridge = display ?: AapDisplayBridge(app, onStatus).also { display = it }
                 bridge.startFor(
                     videoCh,

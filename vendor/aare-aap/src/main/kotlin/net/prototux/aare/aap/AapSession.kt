@@ -215,6 +215,7 @@ class AapSession(
     private class Outgoing(
         val priority: Int, val seq: Long, val channel: Int, val control: Boolean, val encrypted: Boolean,
         val plain: ByteArray, val length: Int, val onSent: (() -> Unit)?,
+        val onDropped: (() -> Unit)? = null,
         val enqueuedAtNs: Long = System.nanoTime(),
     ) : Comparable<Outgoing> {
         override fun compareTo(other: Outgoing): Int =
@@ -280,9 +281,10 @@ class AapSession(
 
     /** Queues a message. [plain] must hold the 2-byte id followed by the body. */
     fun sendRaw(channel: Int, plain: ByteArray, length: Int = plain.size, control: Boolean = false,
-                encrypted: Boolean = true, priority: Int = Priority.CONTROL, onSent: (() -> Unit)? = null) {
+                encrypted: Boolean = true, priority: Int = Priority.CONTROL, onSent: (() -> Unit)? = null,
+                onDropped: (() -> Unit)? = null) {
         if (closed.get()) return
-        queue.offer(Outgoing(priority, seq.incrementAndGet(), channel, control, encrypted, plain, length, onSent))
+        queue.offer(Outgoing(priority, seq.incrementAndGet(), channel, control, encrypted, plain, length, onSent, onDropped))
     }
 
     fun send(channel: Int, id: Int, body: MessageLite, control: Boolean = false, priority: Int = Priority.CONTROL,
@@ -328,12 +330,26 @@ class AapSession(
                 }
                 oldestQueueWaitMs = (System.nanoTime() - m.enqueuedAtNs) / 1_000_000L
                 // One socket: an audio frame queued behind a video write blocked in the kernel
-                // (Wi-Fi congestion / buffer bloat) arrives past its real-time timestamp.
-                // Throttled marker of link-side delay, distinct from phone-side supply gaps.
-                if (m.priority == Priority.AUDIO) {
+                // (Wi-Fi congestion / buffer bloat, or a re-plugged USB link still settling) sits
+                // past its real-time timestamp. Shipped stale it plays seconds behind the picture,
+                // which always carries the newest frame — a long A/V offset the driver hears as
+                // "audio is slow" until the link recovers. Drop to live instead: a short gap is
+                // tolerable, a multi-second offset is not (video never drops here: its send-side
+                // window keeps the queue bounded; audio's burst-acked window does not).
+                if (!m.control && m.priority == Priority.AUDIO) {
                     val waitMs = (System.nanoTime() - m.enqueuedAtNs) / 1_000_000L
-                    if (waitMs > 100L && System.currentTimeMillis() - lastAudioQueueWaitLogMs.get() > 2_000L) {
-                        lastAudioQueueWaitLogMs.set(System.currentTimeMillis())
+                    val nowMs = System.currentTimeMillis()
+                    val logDue = nowMs - lastAudioQueueWaitLogMs.get() > AUDIO_QUEUE_LOG_GAP_MS
+                    if (waitMs > MAX_AUDIO_QUEUE_WAIT_MS) {
+                        m.onDropped?.invoke()
+                        if (logDue) {
+                            lastAudioQueueWaitLogMs.set(nowMs)
+                            log.w("audio DATA stale ${waitMs}ms in write queue (depth=${queue.size}) — dropped to live")
+                        }
+                        continue
+                    }
+                    if (waitMs > 100L && logDue) {
+                        lastAudioQueueWaitLogMs.set(nowMs)
                         log.w("audio DATA waited ${waitMs}ms in write queue (depth=${queue.size}) — link/writer stall")
                     }
                 }
@@ -704,6 +720,11 @@ class AapSession(
 
         /** Ping-ack slower than this is logged: the head unit's timeout is usually ~1 s. */
         private const val PING_ACK_SLOW_MS = 250L
+
+        /** Audio DATA older than this in the write queue is dropped to live rather than shipped stale. */
+        const val MAX_AUDIO_QUEUE_WAIT_MS = 400L
+        /** Throttle for the audio write-queue stall / drop-to-live markers. */
+        const val AUDIO_QUEUE_LOG_GAP_MS = 2_000L
 
         fun describe(r: ServiceDiscoveryResponse): String {
             val hu = r.headunitInfo
