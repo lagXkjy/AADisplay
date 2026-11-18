@@ -1115,6 +1115,7 @@ class CarPlayRtspSession(
                 WifiIap2Link(
                     linkSync = lsp ?: ByteArray(0),
                     mib3Style = mib3,
+                    phoneName = sourceIdentity.iapName,
                     onNowPlayingUpdates = { CarPlayNowPlaying.onUpdatesRequested() },
                     onFileTransferDatagram = { dg -> CarPlayNowPlaying.onFileTransferDatagram(dg) },
                 ) { frame ->

@@ -34,6 +34,8 @@ class WifiIap2Link(
     private val linkSync: ByteArray = ByteArray(0),
     /** Former Audi CSM Wi‑Fi iAP path ([CarPlayHuProfile.usesMib3WirelessPath]). */
     private val mib3Style: Boolean = false,
+    /** 0x4E09 name in the phone burst — the phone's real display name (HU relabels to it). */
+    private val phoneName: String = "iPhone",
     private val onNowPlayingUpdates: (() -> Unit)? = null,
     private val onFileTransferDatagram: ((ByteArray) -> Unit)? = null,
     private val sendFrame: (ByteArray) -> Boolean,
@@ -374,11 +376,11 @@ class WifiIap2Link(
             Iap2Framing.encodeCsm(0x4E0A, mapOf(0x0000 to Iap2Framing.utf8Param("zh"))),
         )
         sendControl(deviceTime())
-        sendControl(Iap2Csm.deviceInformationUpdate("iPhone"))
+        sendControl(Iap2Csm.deviceInformationUpdate(phoneName))
         // StartLocationInformation + GPRMCDataStatusValuesNotification (Frida exact).
         sendControl(START_LOCATION_INFORMATION)
         sendControl(GPRMC_DATA_STATUS)
-        Log.i(CarPlayConsts.TAG, "Wi-Fi iAP2 phone burst session=$sessionId")
+        Log.i(CarPlayConsts.TAG, "Wi-Fi iAP2 phone burst session=$sessionId name=$phoneName")
     }
 
     private fun u16(value: Int): ByteArray =

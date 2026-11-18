@@ -19,7 +19,7 @@ object CarPlayProfileRegistry {
         iapRegion = "zh-CN",
         airplayModel = "iPhone14,2",
         airplayOsName = "iPhone OS",
-        airplayName = "AADisplay",
+        airplayName = "iPhone",
     )
 
     /** DiPlay / generic wireless CarPlay receiver. */
@@ -52,6 +52,18 @@ object CarPlayProfileRegistry {
     val huProfiles: List<CarPlayHuProfile> = listOf(mib3, generic)
 
     fun defaultSource(): CarPlaySourceIdentity = iphone14_2
+
+    /**
+     * [defaultSource] carrying the phone's real display name in the two Name fields
+     * (iAP 0x1D01/0x4E09, AirPlay SETUP `name`). Name is display-only on HUs — a real
+     * iPhone sends its user-configured device name here; Model/Manufacturer/osName keep
+     * the iPhone shape (eligibility keys) and stay untouched.
+     */
+    fun sourceForDevice(deviceName: String): CarPlaySourceIdentity {
+        val name = deviceName.trim().ifBlank { defaultSource().iapName }
+        return defaultSource().copy(iapName = name, airplayName = name)
+    }
+
 
     fun defaultHu(): CarPlayHuProfile = generic
 }

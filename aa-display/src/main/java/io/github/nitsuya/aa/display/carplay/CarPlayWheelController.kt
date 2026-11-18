@@ -22,10 +22,17 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - **长按左（上一曲/快退）→ 应用栈 / Recents**
  *  - knob wheel tick → scroll focused pane
  *
- * Long-press fires at the hold threshold (not on release) so a deliberate hold cannot
- * also emit a short skip. MIB3 / Audi: physical right rocker often reports HID PREV
- * (invert → NEXT); left often reports REWIND(6). [invertMediaLeftRight] only swaps
- * NEXT↔PREV; REWIND/FF stay side-accurate (left=prev/recents, right=next/swap).
+ * Classification is **release-based**: short (<[LONG_PRESS_MS]) → skip, long →
+ * swap/Recents, decided when the release report arrives — never while the button is
+ * still held. MIB3 sporadically batches the release into its ~1 s periodic iAP2 TX
+ * (observed: quick taps measuring ≥1.1 s, release landing just after the 0xFFFB
+ * heartbeat), so an in-hold fire at 900 ms turned those delayed short taps into the
+ * destructive long action. Holding ≥1.5 s is unambiguous; the rare cost is a
+ * deliberate hold that measures <1.5 s degrading to a plain skip (non-destructive).
+ *
+ * MIB3 / Audi: physical right rocker often reports HID PREV (invert → NEXT); left often
+ * reports REWIND(6). [invertMediaLeftRight] only swaps NEXT↔PREV; REWIND/FF stay
+ * side-accurate (left=prev/recents, right=next/swap).
  */
 object CarPlayWheelController {
     private val TAG = CarPlayConsts.TAG
@@ -53,10 +60,13 @@ object CarPlayWheelController {
     const val KNOB_WHEEL = 16
 
     /**
-     * Hold before long action. Higher than divider Recent (550ms): rocker ticks and
-     * seek-style holds were too easy to fire swap / Recents at 550ms.
+     * Release-time threshold for the long action: above (max quick tap ≈0.4 s +
+     * max MIB3 release batch delay ≈1.1 s). Higher than divider Recent (550 ms).
      */
-    private const val LONG_PRESS_MS = 900L
+    private const val LONG_PRESS_MS = 1500L
+
+    /** Watchdog for a press whose release report never arrives (lost) — clear, do not act. */
+    private const val STALE_PRESS_MS = 5000L
 
     private val enabled = AtomicBoolean(false)
     private val invertMediaLr = AtomicBoolean(false)
@@ -67,9 +77,8 @@ object CarPlayWheelController {
     var onRecentsToggle: (() -> Unit)? = null
 
     private val pressStartMs = ConcurrentHashMap<Int, Long>()
-    /** Raw HID usage whose long-press action already ran (suppress short on release). */
-    private val longFired = ConcurrentHashMap.newKeySet<Int>()
-    private val longRunnables = ConcurrentHashMap<Int, Runnable>()
+    /** Stale-press watchdogs (release lost over the wireless link). */
+    private val staleRunnables = ConcurrentHashMap<Int, Runnable>()
 
     /** Last media usage seen on press; release reports arrive with [code]/[extra] = 0. */
     @Volatile
@@ -88,10 +97,9 @@ object CarPlayWheelController {
     }
 
     private fun clearPressState() {
-        for (r in longRunnables.values) handler.removeCallbacks(r)
-        longRunnables.clear()
+        for (r in staleRunnables.values) handler.removeCallbacks(r)
+        staleRunnables.clear()
         pressStartMs.clear()
-        longFired.clear()
         lastMediaUsage = 0
     }
 
@@ -157,21 +165,17 @@ object CarPlayWheelController {
             val key = if (extra != 0) extra else code
             if (key == 0) return
             lastMediaUsage = key
-            pressStartMs[key] = System.currentTimeMillis()
-            longFired.remove(key)
-            longRunnables.remove(key)?.let { handler.removeCallbacks(it) }
-            val logical = logicalMedia(key)
-            // Fire long action while held so release cannot also emit a short skip.
-            if (isNextSide(logical) || isPrevSide(logical)) {
-                val r = Runnable {
-                    if (!enabled.get()) return@Runnable
-                    if (pressStartMs[key] == null) return@Runnable
-                    if (!longFired.add(key)) return@Runnable
-                    fireLongAction(key, logical, System.currentTimeMillis() - (pressStartMs[key] ?: 0L))
+            pressStartMs[key] = SystemClock.uptimeMillis()
+            staleRunnables.remove(key)?.let { handler.removeCallbacks(it) }
+            // Release lost over the wireless link: drop the press, never act on it.
+            val r = Runnable {
+                if (pressStartMs.remove(key) != null) {
+                    if (lastMediaUsage == key) lastMediaUsage = 0
+                    Log.i(TAG, "wheel media raw=$key release lost (>${STALE_PRESS_MS}ms) — dropped")
                 }
-                longRunnables[key] = r
-                handler.postDelayed(r, LONG_PRESS_MS)
             }
+            staleRunnables[key] = r
+            handler.postDelayed(r, STALE_PRESS_MS)
             return
         }
         // Release: DiPlay sends usage=0; use the last pressed usage.
@@ -181,14 +185,14 @@ object CarPlayWheelController {
             lastMediaUsage != 0 -> lastMediaUsage
             else -> return
         }
-        longRunnables.remove(raw)?.let { handler.removeCallbacks(it) }
+        staleRunnables.remove(raw)?.let { handler.removeCallbacks(it) }
         val start = pressStartMs.remove(raw) ?: return
         if (lastMediaUsage == raw) lastMediaUsage = 0
-        val alreadyLong = longFired.remove(raw)
-        if (alreadyLong) return
         val key = logicalMedia(raw)
-        val heldMs = System.currentTimeMillis() - start
-        if (heldMs < LONG_PRESS_MS) {
+        val heldMs = SystemClock.uptimeMillis() - start
+        if (heldMs >= LONG_PRESS_MS) {
+            fireLongAction(raw, key, heldMs)
+        } else {
             val keyCode = mediaKeyCode(key)
             if (keyCode != 0) {
                 pressMediaKey(keyCode)
@@ -200,9 +204,6 @@ object CarPlayWheelController {
             } else {
                 Log.i(TAG, "wheel media short raw=$raw logical=$key ignored (no keycode)")
             }
-        } else {
-            // Threshold passed but runnable missed (looper stall) — fire on release.
-            fireLongAction(raw, key, heldMs)
         }
     }
 

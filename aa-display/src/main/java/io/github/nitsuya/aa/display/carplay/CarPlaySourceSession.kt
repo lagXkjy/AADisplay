@@ -8,10 +8,12 @@ import android.content.Context
 import android.net.nsd.NsdServiceInfo
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 import io.github.nitsuya.aa.display.CoreApi
 import io.github.nitsuya.aa.display.carplay.profile.CarPlayProfileRegistry
 import io.github.nitsuya.aa.display.carplay.profile.CarPlayProfileResolver
+import io.github.nitsuya.aa.display.carplay.profile.CarPlaySourceIdentity
 import io.github.nitsuya.aa.display.carplay.protocol.Iap2Csm
 import io.github.nitsuya.aa.display.carplay.protocol.Iap2Session
 import io.github.nitsuya.aa.display.egress.ProjectionSessionGate
@@ -29,6 +31,25 @@ class CarPlaySourceSession(
     private val appContext: Context,
 ) {
     private val running = AtomicBoolean(false)
+
+    /**
+     * Identity for iAP/AirPlay declarations: the phone's real display name in the Name
+     * fields (display-only on HUs; a real iPhone sends its user-configured name in
+     * 0x1D01/0x4E09 and AirPlay SETUP) — the classic BT adapter name is not spoofed,
+     * so the car already sees this same name at discovery. Model/Mfr stay iPhone-shaped.
+     * Any failure (no resolver value / blank) falls back to the registry default (iPhone).
+     */
+    private fun sourceIdentity(): CarPlaySourceIdentity {
+        val name = runCatching {
+            Settings.Global.getString(appContext.contentResolver, Settings.Global.DEVICE_NAME)
+        }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: run {
+                Log.w(CarPlayConsts.TAG, "sourceIdentity: no device name — falling back to iPhone identity")
+                return CarPlayProfileRegistry.defaultSource()
+            }
+        return CarPlayProfileRegistry.sourceForDevice(name)
+    }
+
     /**
      * 门面画面源（进程单例）：双 VD → GLES → AVC。本会话只递 sink + 尺寸/帧率策略，
      * 不再自己持编码器 / 合成器 / tee。
@@ -202,7 +223,7 @@ class CarPlaySourceSession(
         )
         bonjour = bj
 
-        val sourceIdentity = CarPlayProfileRegistry.defaultSource()
+        val sourceIdentity = sourceIdentity()
         val link = CarPlayBluetoothLink(
             appContext,
             onConnected = { iap2?.onTransportConnected() },
@@ -358,7 +379,7 @@ class CarPlaySourceSession(
             port = port,
             deviceId = null,
             huProfile = hu,
-            sourceIdentity = CarPlayProfileRegistry.defaultSource(),
+            sourceIdentity = sourceIdentity(),
             phoneMac = bluetooth?.localAddress(),
             wifiMac = wifiHandoff?.staMacForAnnounce(),
         )
@@ -433,7 +454,7 @@ class CarPlaySourceSession(
                         port = port,
                         deviceId = start.deviceId,
                         huProfile = hu,
-                        sourceIdentity = CarPlayProfileRegistry.defaultSource(),
+                        sourceIdentity = sourceIdentity(),
                         phoneMac = bluetooth?.localAddress(),
                         wifiMac = wifiHandoff?.staMacForAnnounce(),
                     )
