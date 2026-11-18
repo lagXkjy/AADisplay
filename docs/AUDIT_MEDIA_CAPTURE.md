@@ -31,7 +31,7 @@
 | P2 | M5 | `bindGlOrTee` 在主线程上最坏阻塞 ~9 s（GL 线程卡死时：3 次绑定 × detach 1 s + attach 2 s） | 📝 留观（改法要么换专用串行 executor，要么削 await，两者都伤自愈；见 §9.3） |
 | P2 | M6 | 中途改编码尺寸时三处不同步（VD 尺寸 / GL 合成画布+layout / 已向车机发送的 avcC）；需 HU 会话中途改 `/info` 才触发 | 🟡 局部已补：加了尺寸漂移 WARN 取证；同步改法留观 |
 | P3 | M7 | 编码器 drain 线程无 `URGENT_AUDIO`（714f3af 只给音频侧提了优先级），背压路径不对称 | 📝 留观（会改变进程内调度竞争，视频侧提优先级可能反过来挖音频洞） |
-| P3 | A1 | CarPlay 泵 `pcm.clear()` 只清本地环，上游 system 环（≤60 ms）未排空 → 「drop-live」后头几包仍是旧内容 | 📝 留观（同 I3：为几条边界加状态逻辑不值） |
+| P3 | A1 | CarPlay 泵 `pcm.clear()` 只清本地环，上游 system 环（≤60 ms）未排空 → 「drop-live」后头几包仍是旧内容 | 🟡 **AAP 侧已闭合**（N 轮：drop-to-live 改 `flushPreTx` 排上游 + ts 重播种，见 `AUDIT_MINIMAL_CODE.md` §N）；CarPlay 仍留观 |
 | P3 | A2 | `AapAudioEgress.peakSample` 低字节缺 `and 0xff`（依赖大数据量取 max 才不出错，属「侥幸正确」） | ✅ 已修（与采集侧写法统一） |
 | P3 | D1–D5, D8 | 文档/契约漂移与死代码（详见 §5） | ✅ 已修 |
 | P3 | D6–D7 | AAP `canRecaptureCodec` 默认值语义 / AAP 泵逐包分配 | 🟡 D6 已写清语义（值未改）；D7 留观 |

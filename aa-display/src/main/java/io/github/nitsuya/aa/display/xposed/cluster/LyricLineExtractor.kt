@@ -189,11 +189,11 @@ object LyricLineExtractor {
             ?.takeIf { it.isNotEmpty() }
             ?.let { return sanitizeAlbum(it) }
         // Luna / others: album name often lives in MediaDescription.description.
-        metadata.description?.description?.toString()
+        metadata.description.description?.toString()
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?.let { return sanitizeAlbum(it) }
-        metadata.description?.subtitle?.toString()
+        metadata.description.subtitle?.toString()
             ?.trim()
             ?.takeIf { it.isNotEmpty() && !PANEL_ARTIST_SEP.containsMatchIn(it) }
             ?.let { return sanitizeAlbum(it) }

@@ -97,7 +97,9 @@ object PhoneCertStore {
                     }
                 }
                 gearheadInstalled -> "已安装 Android Auto，但还没准备好，请点下方按钮"
-                else -> "请先安装 Android Auto，再点下方按钮准备连车"
+                else ->
+                    "未装 Android Auto，当前使用自签证书（可连部分车机，较严车机可能拒绝）— " +
+                        "安装 Android Auto 后可点下方按钮准备正式证书"
             }
     }
 

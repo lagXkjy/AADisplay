@@ -242,6 +242,7 @@ class CarPlaySourceSession(
             onBytes = { bytes -> iap2?.onBytes(bytes) },
             // Detect/SYN/auth all count as live — mid-negotiate must not be replaced.
             sessionLive = { iap2?.isNegotiatingOrLive() == true },
+            sessionPreLink = { iap2?.isPreLinkNegotiating() == true },
             onPeer = { name, address -> iap2?.notePeer(name, address) },
             forceOutbound = forceOutbound,
         )

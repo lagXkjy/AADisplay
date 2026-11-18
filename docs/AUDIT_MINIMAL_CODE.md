@@ -280,3 +280,22 @@ K 轮收的是「我们自己 post / launch / new Thread」那侧；反过来，
 含已核对清单、本轮已落地（§9）、刻意不改与留观清单、真机日志基线。本卷的 I / J / K / L
 结论仍按原处引用（`AUDIT_MEDIA_CAPTURE.md` 内一律用 `I3` / `J-B` / `K2` 这类旧编号回指，
 不复述、不搬表，避免两处真相）。
+
+## N. 2026-12 轮：AAP 音频时间线锁样本时钟（修「音频慢几百 ms / 越听越慢」，✅ 已落地）
+
+**现场 → 根因**（**不是时钟漂移**——画面与音频同骑 `MediaClock` epoch；是三个结构性问题叠加，域都对、参照系错）：
+
+1. **恒定「慢几百 ms」**：旧音频 ts 打在**发送时刻**（`ts = now`），但内容已穿 remotesubmix 采集（L1，设备相关、无 instrumentation）+ system 环（20~60ms）+ 本地环（20~100ms）；视频 PTS 打在合成时刻（内容年龄 ≈ 0）。HU 按 ts 播放两路 → 恒定差 = 管线深度。
+2. **「一直慢」**：泵开环节拍（`nextPacketAt += 20ms` + `Thread.sleep` 逐包过冲 δ）+ ts 每包按真实 now 打 → 音频**时间线**推进 20/(20+δ) < 内容速率，分钟级累积；resync 只认 >20ms 的 miss，小过冲永不触发。
+3. **「卡顿一下又同步」**：PACING MISS（晚 >20ms）清本地环 + 重设锚点 → 短暂静默 + 内容跳回接近 live（但只清本地环，上游 20~60ms floor 仍在 = A1 半同步）。
+4. **旧 `avMs` 探针无效**：`最新视频pts − 音频ts` 两个都是「now」，相减 ≈ 0，量不出内容偏移。
+
+**修**（`AapAudioEgress.pump` 一处；AAP 8B µs 帧头域不变——仍 MediaClock µs，只是值从「发送时刻」变「内容时刻」；AIDL / system_server / 采集侧 / CarPlay 全不动。CarPlay PCM RTP 本就是「播种 + 样本步进」，天然无此漂移，方向互证）：
+
+- **ts 样本锁定**：开流播种一次（`flushPreTx` 后内容 ≈ live，环深记为 A/V 偏移种子），之后每包 `+samples/rate` 步进（48k/16k 下都恰 20,000µs，无累积误差）→ 时间线锁样本时钟，漂移归零、单调；泵过冲只变送达抖动，由 HU 缓冲吸收（`PACING LATE` 语义相应改注）。
+- **drop-to-live 带 ts 重播种**：触发 ① 唤醒晚 >20ms（原 PACING MISS，顺带 `flushPreTx` 排空上游环——AAP 侧闭合 A1）；② **on-time 唤醒但环深 >120ms**（新增；trim 只在越限时削，深环无 miss 时旧实现是「一直慢」真凶）；③ silent-hold 恢复 re-seed。两种 drop 共用 3s 冷却防连环跳变。
+- **`avMs` 探针改语义**：种子环深 + 当前环深（正 = 听到音频慢，应稳在几十 ms、分钟级不增）；旧「两个 now 相减」删除，顺带删写死探针链 `videoPtsRef` / `lastVideoPtsUs`（L4 同类只写不读）。
+
+**代码修不了的部分**：L1（remotesubmix 采集延迟）仍是未量化的常量偏移，会在 `ts seed: contentDepth=` 与 `avMs` 里显形；标定要真机（已知节拍/峰值回放，反推 tap 到达时刻）。若真机 `avMs` 仍数百 ms（环深+种子只有几十）→ 那部分就是 L1，届时在泵层加 per-device 补偿常数，勿在采集侧加缓冲。
+
+**回归点**：`AapAudio … ts seed: contentDepth=…ms`（每开流一次）；`PACING MISS … re-seeded` / `PACING DEPTH …` 应为低频（3s 冷却）；`pkt=…` 行 `avMs` 分钟级不增长（增长 = 又混进发送时刻打点，查新 ts 调用点）；HU `underflow=` 无趋势性上升（drop 后应回落）。

@@ -41,13 +41,6 @@ class AapDisplayBridge(
     private var heightMargin = 0
 
     /**
-     * 最新视频 pts（MediaClock 域 µs）。音画同步探针：音频泵的周期日志打自己的 ts，
-     * 两行相减 = 手机端真实的 A/V 内容偏移（正 = 音频内容更旧 = 音频慢）。
-     */
-    @Volatile
-    var lastVideoPtsUs: Long = 0L
-
-    /**
      * 门面的画面出口：AVC access unit（未加 AAP 线路头）。aare 需要帧前 10 字节头room，
      * 所以在这里复制进池化包装缓冲；wrapper 由 aare 回收后归还。
      */
@@ -57,7 +50,6 @@ class AapDisplayBridge(
             ch.sendCodecConfig(bytes, 0, bytes.size)
             return@AvcSink
         }
-        lastVideoPtsUs = ptsUs
         val buf = acquireFrameBuf(bytes.size)
         System.arraycopy(bytes, 0, buf, 10, bytes.size)
         ch.sendFrame(buf, 10, bytes.size, ptsUs, key) { releaseFrameBuf(it) }
@@ -229,7 +221,7 @@ class AapDisplayBridge(
                 for (pane in intArrayOf(SplitPane.PRIMARY, SplitPane.SECONDARY)) {
                     val stored =
                         if (pane == SplitPane.PRIMARY) snap.primaryPackage else snap.secondaryPackage
-                    val pkg = stored?.takeIf { it.isNotBlank() } ?: continue
+                    val pkg = stored.takeIf { it.isNotBlank() } ?: continue
                     // The system-side SplitLaunchRestore is already (re)launching the
                     // snapshot stack; only fill a pane that is still empty. A blind
                     // startActivityOnPane re-pushes the task mid-restore and can flicker

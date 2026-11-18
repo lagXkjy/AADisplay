@@ -41,7 +41,7 @@ import kotlin.math.max
  * — no third-party UI library on the encode canvas.
  */
 object HostAppPickerOverlay {
-    private val TAG = HostEncodeConsts.TAG
+    private const val TAG = HostEncodeConsts.TAG
 
     private const val COLS = 6
     private const val ICON_BMP_SIZE = 128

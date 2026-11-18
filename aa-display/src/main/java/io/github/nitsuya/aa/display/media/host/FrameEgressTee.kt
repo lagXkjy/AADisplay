@@ -185,7 +185,7 @@ class FrameEgressTee {
                     Looper.prepare()
                     handler = Handler(Looper.myLooper()!!)
                     pumpHandler = handler
-                    handler?.post(pumpTick)
+                    handler.post(pumpTick)
                     Looper.loop()
                 } catch (e: Throwable) {
                     if (running.get()) Log.e(HostEncodeConsts.TAG, "FrameEgressTee pump thread died", e)

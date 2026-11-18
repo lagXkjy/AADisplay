@@ -282,8 +282,7 @@ object ClusterLyricMirror {
             unbindController()
             clearOutput(
                 when {
-                    sounder != null && ctx != null &&
-                        MusicAppClassifier.isVideoSession(sounder) -> "video-sounder"
+                    sounder != null && MusicAppClassifier.isVideoSession(sounder) -> "video-sounder"
                     sounder != null -> "other-sounder"
                     else -> "no-session"
                 },

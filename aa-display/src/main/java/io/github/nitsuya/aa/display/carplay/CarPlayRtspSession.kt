@@ -2269,6 +2269,12 @@ class CarPlayRtspSession(
 
     fun stop() {
         running.set(false)
+        // One scheduler per session instance: without shutdown an idle daemon
+        // thread survives every teardown.
+        synchronized(restoreReclaimLock) {
+            restoreReclaimTask?.cancel(false)
+            restoreReclaimScheduler.shutdownNow()
+        }
         releaseMediaStreams("rtsp-stop")
         peer?.closeQuietly()
         peer = null

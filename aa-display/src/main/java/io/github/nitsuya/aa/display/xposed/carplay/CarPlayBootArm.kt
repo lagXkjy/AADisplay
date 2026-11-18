@@ -215,12 +215,12 @@ object CarPlayBootArm {
      * app-side [EgressChannel] uses. Retired sentinels migrate to the default.
      */
     private fun resolveChannel(app: Context): Int {
-        when (val mirrored = EgressChannelMirror.read()) {
+        when (EgressChannelMirror.read()) {
             EgressChannel.CHANNEL_CARPLAY -> return EgressChannel.CHANNEL_CARPLAY
             EgressChannel.CHANNEL_AAP -> return EgressChannel.CHANNEL_AAP
             else -> {}
         }
-        when (val file = readChannelFile()) {
+        when (readChannelFile()) {
             EgressChannel.CHANNEL_CARPLAY -> {
                 EgressChannelMirror.write(EgressChannel.CHANNEL_CARPLAY)
                 return EgressChannel.CHANNEL_CARPLAY

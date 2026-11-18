@@ -38,13 +38,6 @@ class AapAudioEgress {
     @Volatile private var mediaWatcher: Thread? = null
 
     /**
-     * A/V 同步探针：最新视频 pts（µs，MediaClock 域）的读取器（由 session 接到
-     * [AapDisplayBridge.lastVideoPtsUs]）。周期日志用 ts 相减出真实 A/V 偏移。
-     */
-    @Volatile
-    var videoPtsRef: (() -> Long)? = null
-
-    /**
      * Fired from the watcher thread when the phone is audible but the car hasn't granted
      * media focus. The session re-requests AUDIO_FOCUS_GAIN at a patient cadence.
      */
@@ -344,45 +337,89 @@ class AapAudioEgress {
         var pacingMisses = 0
         var silentMs = 0L
         var inHold = false
+        // ts 骑 MediaClock 但**不骑发送时刻**：开流播种一次（flushPreTx 后内容≈live，
+        // 环里剩的就是真实内容年龄），之后每包按样本数步进——时间线锁样本时钟，
+        // 泵 sleep 过冲只变送达抖动（HU 缓冲吸收），不再让音频时间线跑得比内容慢
+        //（旧 ts=now 逐包漂移 = 越听越慢，且小过冲永远触发不了 resync）。
+        val tsStepUs = framesPerPacket.toLong() * 1_000_000L / profile.sampleRate
+        // Next packet's ts = seed + (packets+1)*step; seed so that equals MediaClock.now.
+        fun seedToLive(): Long =
+            MediaClock.videoTimestampNs() / 1_000L - (packets + 1) * tsStepUs
+        var tsSeedUs = seedToLive()
+        var clockGen = MediaClock.epochGeneration()
+        var lastDropWallNs = 0L
+        // A/V 内容偏移种子 = 开流时的环深（上游 remotesubmix 延迟另计，未测量）。
+        var avSeedMs = profile.pcm.availableBytes / bytesPerMs
+        // drop-to-live：排空本地环 + 上游采集环，wall 锚点与 ts 种子一起重置到 live。
+        // Must subtract (packets+1)*step — same as silent-resume — or ts jumps forward by
+        // the whole session age and the HU buffers / desyncs.
+        val dropToLive: (String) -> Unit = { reason ->
+            pacingMisses++
+            profile.pcm.flushPreTx()
+            profile.pcm.clear()
+            val t = System.nanoTime()
+            nextPacketAt = t
+            lastDropWallNs = t
+            tsSeedUs = seedToLive()
+            clockGen = MediaClock.epochGeneration()
+            avSeedMs = profile.pcm.availableBytes / bytesPerMs
+            Log.w(
+                AapConsts.TAG,
+                "AapAudio ${profile.label} $reason — backlog drained, ts re-seeded to live " +
+                    "(misses=$pacingMisses) underflow=${channel.underflows} " +
+                    "dropped=${channel.droppedChunks}",
+            )
+        }
+        Log.i(
+            AapConsts.TAG,
+            "AapAudio ${profile.label} ts seed: contentDepth=${avSeedMs}ms " +
+                "(audio content this much older than video at stream start — remotesubmix " +
+                "capture latency sits on top, unmeasured)",
+        )
         try {
             while (flag.get() && running.get()) {
-                val now = System.nanoTime()
+                var now = System.nanoTime()
                 val sleepNs = nextPacketAt - now
                 if (sleepNs > 0L) {
                     val ms = sleepNs / 1_000_000L
                     val ns = (sleepNs % 1_000_000L).toInt()
                     Thread.sleep(ms, ns)
-                } else {
-                    // Open-loop pacing: the pump paces on its own wall clock, so a wake-up
-                    // that lands late eats the head unit's buffer, and past one packet interval
-                    // the local backlog is dropped — an audible hole that used to leave no trace.
-                    val lateMs = -sleepNs / 1_000_000L
-                    if (sleepNs < -PACKET_INTERVAL_NS) {
-                        // Drop the backlog locally; the system ring is already drop-to-live.
-                        val lostMs = profile.pcm.availableBytes / bytesPerMs
-                        pacingMisses++
-                        profile.pcm.clear()
-                        nextPacketAt = System.nanoTime()
-                        if (System.currentTimeMillis() - lastPacingLogMs > PACING_LOG_GAP_MS) {
-                            lastPacingLogMs = System.currentTimeMillis()
-                            Log.w(
-                                AapConsts.TAG,
-                                "AapAudio ${profile.label} PACING MISS late=${lateMs}ms — dropped " +
-                                    "${lostMs}ms buffered, ring cleared (misses=$pacingMisses) " +
-                                    "underflow=${channel.underflows} dropped=${channel.droppedChunks}",
-                            )
-                        }
-                    } else if (lateMs >= PACING_LATE_LOG_MS &&
-                        System.currentTimeMillis() - lastPacingLogMs > PACING_LOG_GAP_MS
-                    ) {
-                        lastPacingLogMs = System.currentTimeMillis()
-                        Log.w(
-                            AapConsts.TAG,
-                            "AapAudio ${profile.label} PACING LATE ${lateMs}ms — eating the HU " +
-                                "buffer (avail=${profile.pcm.availableBytes}B " +
-                                "misses=$pacingMisses underflow=${channel.underflows})",
-                        )
-                    }
+                    now = System.nanoTime()
+                }
+                // After sleep (or an already-late wake): check pacing + ring depth in one place
+                // so an on-time wake with a deep ring still drop-to-lives (trim only fires on
+                // overflow — without this the lag stays constant forever).
+                val lateMs = ((now - nextPacketAt) / 1_000_000L).coerceAtLeast(0L)
+                val depthMs = profile.pcm.availableBytes / bytesPerMs
+                val mayDrop = now - lastDropWallNs > DROP_COOLDOWN_NS
+                if (lateMs > DROP_LATE_MS && mayDrop) {
+                    dropToLive("PACING MISS late=${lateMs}ms depth=${depthMs}ms")
+                } else if (depthMs > DROP_DEPTH_MS && mayDrop) {
+                    dropToLive("PACING DEPTH ${depthMs}ms > ${DROP_DEPTH_MS}ms")
+                } else if (lateMs >= PACING_LATE_LOG_MS &&
+                    System.currentTimeMillis() - lastPacingLogMs > PACING_LOG_GAP_MS
+                ) {
+                    lastPacingLogMs = System.currentTimeMillis()
+                    Log.w(
+                        AapConsts.TAG,
+                        "AapAudio ${profile.label} PACING LATE ${lateMs}ms — delivery behind the " +
+                            "sample-locked grid (jitter only, the timeline does not drift) " +
+                            "(avail=${profile.pcm.availableBytes}B " +
+                            "misses=$pacingMisses underflow=${channel.underflows})",
+                    )
+                }
+                // onVideoStart MediaClock.reset() bumps the epoch while this pump may still
+                // be running: soft-reseed onto the new domain (no flush — content is live).
+                val gen = MediaClock.epochGeneration()
+                if (gen != clockGen) {
+                    clockGen = gen
+                    tsSeedUs = seedToLive()
+                    avSeedMs = profile.pcm.availableBytes / bytesPerMs
+                    Log.i(
+                        AapConsts.TAG,
+                        "AapAudio ${profile.label} MediaClock epoch bumped — ts re-seeded to live " +
+                            "(depth=${avSeedMs}ms)",
+                    )
                 }
 
                 val n = try {
@@ -397,10 +434,16 @@ class AapAudioEgress {
                 if (n > 0) {
                     silentMs = 0L
                     if (inHold) {
-                        // Content returned after a closed HU session: re-open and pace from now.
+                        // Content returned after a closed HU session: re-open, pace from now and
+                        // re-seed the sample clock — content after the silent gap is live again.
                         inHold = false
                         runCatching { channel.startPlayback() }
-                        nextPacketAt = System.nanoTime()
+                        now = System.nanoTime()
+                        nextPacketAt = now
+                        tsSeedUs = seedToLive()
+                        clockGen = MediaClock.epochGeneration()
+                        lastDropWallNs = 0L
+                        avSeedMs = profile.pcm.availableBytes / bytesPerMs
                         Log.i(
                             AapConsts.TAG,
                             "AapAudio ${profile.label} content resumed — playback restarted " +
@@ -446,14 +489,18 @@ class AapAudioEgress {
                     System.arraycopy(scratch, 0, packet, 10, n)
                     pulledTotal += n
                 }
-                val tsUs = MediaClock.videoTimestampNs() / 1_000L
+                // Sample-locked ts: seed + per-packet sample step — the content's own timeline,
+                // immune to pacing drift; the HU plays it against the video pts domain.
+                val tsUs = tsSeedUs + (packets + 1) * tsStepUs
                 channel.sendPcm(packet, 10, bytesPerPacket, tsUs)
                 packets++
                 if (packets <= 3 || packets % 500 == 0) {
-                    // avMs: newest video pts minus this audio packet's ts, both on the shared
-                    // MediaClock — the phone-side A/V content offset the head unit receives
-                    // (positive = audio content older = the driver hears audio lag).
-                    val avMs = (videoPtsRef?.invoke() ?: 0L - tsUs) / 1_000L
+                    // avMs: how much older this packet's CONTENT is than the newest video frame —
+                    // the seed depth plus what the ring still holds (fresher than this packet),
+                    // plus the unmeasured remotesubmix capture latency on top.
+                    // Positive = the driver hears audio lag. (The old version subtracted two
+                    // send-time stamps and could never show this.)
+                    val avMs = avSeedMs + profile.pcm.availableBytes / bytesPerMs
                     Log.i(
                         AapConsts.TAG,
                         "AapAudio ${profile.label} pkt=$packets pulled=${pulledTotal / 1024}KB " +
@@ -502,8 +549,21 @@ class AapAudioEgress {
     companion object {
         private const val PACKET_INTERVAL_MS = 20L
         private const val PACKET_INTERVAL_NS = PACKET_INTERVAL_MS * 1_000_000L
-        /** Wake-up lag worth a line: already half a packet of HU buffer eaten. */
+        /** Wake-up lag worth a line: delivery jitter (the sample-locked timeline does not drift on it). */
         private const val PACING_LATE_LOG_MS = 10L
+        /**
+         * Drop-to-live at this much wake-up lag: one packet interval — the head unit has run
+         * out of its own buffer, so drain the backlog and re-seed the ts to live
+         * (the "stutter, then in sync" moment; at most one per [DROP_COOLDOWN_NS]).
+         */
+        private const val DROP_LATE_MS = 20L
+        /**
+         * Drop-to-live at this much ring depth even on an on-time wake: the trim only fires on
+         * overflow, so a deep ring with no late wake used to stay a constant lag forever.
+         */
+        private const val DROP_DEPTH_MS = 120L
+        /** Cooldown between drop-to-live events (wall time). */
+        private const val DROP_COOLDOWN_NS = 3_000L * 1_000_000L
         /** Throttle for both pacing markers. */
         private const val PACING_LOG_GAP_MS = 3_000L
         /** Aggregate window for the HU 0x800B underflow marker (first event logs at once). */

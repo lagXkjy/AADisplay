@@ -120,6 +120,14 @@ class Iap2Session(
         state != State.Idle && state != State.Dead
     }
 
+    /**
+     * Detect / Link-Sync before the peer LSP is accepted. A newer inbound RFCOMM
+     * may still replace a peer stuck here; a live link (linkReady) must not.
+     */
+    fun isPreLinkNegotiating(): Boolean = synchronized(lock) {
+        state == State.Detect || state == State.Negotiate
+    }
+
     @Volatile
     var identificationComplete: Boolean = false
         private set
@@ -192,7 +200,10 @@ class Iap2Session(
             }
             repeat(10) { i ->
                 try {
-                    Thread.sleep(400L)
+                    // MIB3: the MFi coprocessor (I2C) may take >5s after the user
+                    // confirms in MMI before it answers link sync. Detect already
+                    // exchanged → the HU wants a session; wait for the confirmation.
+                    Thread.sleep(if (mib3) 1_000L else 400L)
                 } catch (_: InterruptedException) {
                     return@Thread
                 }
@@ -210,7 +221,15 @@ class Iap2Session(
                     peerLsp == null &&
                     !linkReady
             }
+            // MIB3 cold arm: the MMI confirmation dialog can take longer than the
+            // retry window — tell the user where the retry should start.
             if (stuck) {
+                if (mib3) {
+                    Log.i(
+                        CarPlayConsts.TAG,
+                        "iAP MIB3 no SYN/ACK — coprocessor likely un-armed; confirm wireless CarPlay in MMI",
+                    )
+                }
                 Log.w(
                     CarPlayConsts.TAG,
                     "iAP handshake stuck (no SYN/ACK) — drop RFCOMM",

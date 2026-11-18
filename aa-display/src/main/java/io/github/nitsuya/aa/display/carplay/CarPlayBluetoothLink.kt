@@ -49,6 +49,8 @@ class CarPlayBluetoothLink(
     private val onBytes: (ByteArray) -> Unit,
     /** True once iAP2 link sync has completed on the current socket. */
     private val sessionLive: () -> Boolean = { false },
+    /** True while iAP2 is between detect and the peer LSP accept (before [sessionLive]). */
+    private val sessionPreLink: () -> Boolean = { false },
     private val onPeer: (name: String?, address: String?) -> Unit = { _, _ -> },
     /**
      * After wired AAP → CarPlay, the HU will not dial …cafe. Shorten the cafe wait
@@ -290,7 +292,7 @@ class CarPlayBluetoothLink(
                     // Only dial when there is no RFCOMM peer. A connected socket mid-negotiate
                     // (!sessionLive) must not be redialed — createRfcommSocket races the pump
                     // and leaves Audi silent after our first SYN.
-                    if (clientSocket?.isConnected != true) {
+                    if (clientSocket?.isConnected != true && !sessionPreLink()) {
                         dialBonded(bt)
                     }
                 } catch (e: SecurityException) {
@@ -497,7 +499,10 @@ class CarPlayBluetoothLink(
         )
         for (device in ordered) {
             if (!running.get()) return
-            if (clientSocket?.isConnected == true && sessionLive()) return
+            // A session in flight (live or pre-link) must not be redialed — even if an ACL
+            // flap makes isConnected read false (Audi: SDP churn + dial into a cafe that
+            // just landed).
+            if (sessionLive() || sessionPreLink()) return
             val inboundPreferred = isInboundPreferredPeer(device)
             val socket = synchronized(dialLock) { openDialSocket(device) }
             if (socket == null) {
@@ -558,7 +563,7 @@ class CarPlayBluetoothLink(
                 return@thread
             }
             if (gen != headUnitDialGeneration.get() || !running.get()) return@thread
-            if (clientSocket?.isConnected == true || sessionLive()) {
+            if (clientSocket?.isConnected == true || sessionLive() || sessionPreLink()) {
                 Log.i(
                     CarPlayConsts.TAG,
                     "RFCOMM …caff fallback skipped; peer already up ${device.address}",
@@ -567,9 +572,11 @@ class CarPlayBluetoothLink(
             }
             if (device.bondState != BluetoothDevice.BOND_BONDED) return@thread
             if (attempt >= 1 && aggressive) {
+                // The bounce churns HFP/ACL on this HU — never while its iAP is in flight.
+                if (clientSocket?.isConnected == true || sessionLive() || sessionPreLink()) return@thread
                 softBounceHeadset(device)
                 if (gen != headUnitDialGeneration.get() || !running.get()) return@thread
-                if (clientSocket?.isConnected == true || sessionLive()) return@thread
+                if (clientSocket?.isConnected == true || sessionLive() || sessionPreLink()) return@thread
             }
             // Arm pending only now so the 4s dialBonded loop cannot fire during the wait.
             headUnitDialPending = true
@@ -589,7 +596,7 @@ class CarPlayBluetoothLink(
                 headUnitDialPending = false
             }
             if (dialed || !running.get()) return@thread
-            if (clientSocket?.isConnected == true || sessionLive()) return@thread
+            if (clientSocket?.isConnected == true || sessionLive() || sessionPreLink()) return@thread
             if (attempt + 1 >= INBOUND_DIAL_MAX_ATTEMPTS) {
                 Log.w(
                     CarPlayConsts.TAG,
@@ -902,6 +909,7 @@ class CarPlayBluetoothLink(
 
     @SuppressLint("MissingPermission")
     private fun dialDevice(device: BluetoothDevice) {
+        if (sessionLive() || sessionPreLink()) return
         if (device.bondState == BluetoothDevice.BOND_BONDING) {
             Log.i(
                 CarPlayConsts.TAG,
@@ -924,6 +932,7 @@ class CarPlayBluetoothLink(
     @SuppressLint("MissingPermission")
     private fun openDialSocket(device: BluetoothDevice): BluetoothSocket? {
         if (!running.get()) return null
+        if (sessionLive() || sessionPreLink()) return null
         if (device.bondState == BluetoothDevice.BOND_BONDING) return null
         val current = clientSocket
         if (current?.isConnected == true) {
@@ -967,6 +976,7 @@ class CarPlayBluetoothLink(
         )
         for ((label, factory) in factories) {
             if (!running.get()) return null
+            if (sessionLive() || sessionPreLink()) return null
             var socket: BluetoothSocket? = null
             try {
                 Log.i(
@@ -980,10 +990,10 @@ class CarPlayBluetoothLink(
                     socket.closeQuietly()
                     return null
                 }
-                if (clientSocket?.isConnected == true && sessionLive()) {
+                if (clientSocket?.isConnected == true && (sessionLive() || sessionPreLink())) {
                     Log.i(
                         CarPlayConsts.TAG,
-                        "RFCOMM dial ${device.address} ignored; live session already active",
+                        "RFCOMM dial ${device.address} ignored; session already active",
                     )
                     socket.closeQuietly()
                     return null
@@ -1093,8 +1103,13 @@ class CarPlayBluetoothLink(
                     continue
                 }
                 if (clientSocket?.isConnected == true) {
-                    // sessionLive is false only for a truly idle socket (no iAP yet).
-                    Log.i(CarPlayConsts.TAG, "RFCOMM accept replacing idle session via $recordName")
+                    // sessionLive false: a pre-link (detect/syn) peer may be replaced by a
+                    // fresh dial; a truly idle socket (no iAP yet) is replaced too.
+                    Log.i(
+                        CarPlayConsts.TAG,
+                        "RFCOMM accept replacing ${if (sessionPreLink()) "pre-link" else "idle"} " +
+                            "session via $recordName",
+                    )
                 }
                 attachPeer(socket, inbound = true, via = recordName)
             }

@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicLong
  * 谁骑这个 epoch、谁**故意**不骑（改任何一路时间戳前先对齐这张表，别按「共享 epoch」想当然）：
  *
  * - MediaCodec AVC PTS（AAP / CarPlay 共用）— 本 epoch（[videoTimestampNs]）
- * - AAP 音频包 ts — 本 epoch（µs，与视频同一域）
+ * - AAP 音频包 ts — 本 epoch（µs，样本锁定步进；[reset] 后靠 [epochGeneration] 重播种）
  * - CarPlay PCM 音频 RTP 播种 — 本 epoch（[rtpTimestamp]），之后按每包样本数步进
  * - CarPlay 屏帧头字节 8..16 — **墙钟 NTP 32.32**，不是本 epoch（见
  *   `ScreenStreamEgress.putWallNtp3232Le`：MIB3 会把相对时间的帧全丢掉，DiPlay 会自愈但原厂车机不会）
@@ -26,17 +26,24 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object MediaClock {
     private val epochElapsedNs = AtomicLong(0L)
+    /** Bumps on [reset] / [clear] so sample-locked pumps can re-seed onto the new epoch. */
+    private val epochGen = AtomicLong(0L)
 
     /** Mark t=0 for a new RECORD / screen arm. Safe to call again on re-SETUP. */
     fun reset() {
         epochElapsedNs.set(SystemClock.elapsedRealtimeNanos())
+        epochGen.incrementAndGet()
     }
 
     fun clear() {
         epochElapsedNs.set(0L)
+        epochGen.incrementAndGet()
     }
 
     fun isRunning(): Boolean = epochElapsedNs.get() != 0L
+
+    /** Generation of the current epoch; sample-locked audio compares this each packet. */
+    fun epochGeneration(): Long = epochGen.get()
 
     fun ensureRunning() {
         epochElapsedNs.compareAndSet(0L, SystemClock.elapsedRealtimeNanos())

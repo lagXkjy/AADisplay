@@ -64,7 +64,8 @@ object AaCertSettingsUi {
                     toast(
                         activity,
                         if (st.hasCarService && !st.expired) "已准备好，可以连车"
-                        else "还没准备好，请先安装或更新 Android Auto",
+                        else if (!st.gearheadInstalled) "未装 Android Auto，当前使用自签证书（较严车机可能拒绝）"
+                        else "还没准备好，请先更新 Android Auto",
                     )
                 }
             }
@@ -85,7 +86,7 @@ object AaCertSettingsUi {
             st.hasCarService && st.nearExpiry -> activity.getColor(R.color.color_warning)
             st.hasCarService -> activity.getColor(R.color.color_primary)
             st.gearheadInstalled -> activity.getColor(R.color.color_outline)
-            else -> activity.getColor(R.color.color_error)
+            else -> activity.getColor(R.color.color_warning)
         }
         binding.tvAapCertState.setTextColor(color)
 
@@ -94,19 +95,21 @@ object AaCertSettingsUi {
                 append("已安装 Android Auto")
                 st.gearheadVersionName?.let { append(" $it") }
             } else {
-                append("还没装 Android Auto")
+                append("还没装 Android Auto，当前使用自签证书（较严车机可能拒绝）")
             }
             if (st.notAfter != null) {
                 append("\n可用至 ")
                 append(PhoneCertStore.formatDate(st.notAfter))
+                append("。部分较严车机：证书过期后，安装最新 Android Auto 再重新准备即可。")
+            } else if (!st.gearheadInstalled) {
+                append("\n安装 Android Auto 后点按钮即可提取正式证书，届时较严车机也能连。")
             }
-            append("\n部分较严车机：证书过期后，安装最新 Android Auto 再重新准备即可。")
         }
         binding.tvAapCertDetail.text = detail
         binding.btnAapCertExtract.text = when {
             !st.gearheadInstalled && st.hasCarService && (st.expired || st.nearExpiry) ->
                 "安装最新 Android Auto 后再准备"
-            !st.gearheadInstalled -> "安装 Android Auto 后重试"
+            !st.gearheadInstalled -> "安装 Android Auto 后再准备"
             st.expired || st.nearExpiry -> "重新准备"
             st.hasCarService -> "重新准备"
             else -> "从已安装的 Android Auto 准备"

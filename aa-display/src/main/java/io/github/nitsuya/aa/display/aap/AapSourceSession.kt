@@ -174,8 +174,6 @@ class AapSourceSession(
         // is still audible: ask again at a patient cadence instead of going silent until
         // reconnect (many HUs never re-grant after a source change back to Android Auto).
         audioEgress.onMediaAudible = { requestMediaFocusForAudibleMedia() }
-        // A/V 探针：音频周期日志用最新视频 pts 相减出真实偏移（display 建立后生效）。
-        audioEgress.videoPtsRef = { display?.lastVideoPtsUs ?: 0L }
     }
     private val nowPlaying = AapNowPlaying()
     private val inputKeys = AapInputKeys(app)
@@ -449,7 +447,7 @@ class AapSourceSession(
         val st = PhoneCertStore.status(app)
         if (!st.hasCarService) {
             Log.w(AapConsts.TAG, "USB AAP: no CarService leaf — factory HU likely to reject TLS")
-            onStatus("还没准备好，请先在状态页完成「连车准备」")
+            onStatus("未装 Android Auto，正用自签证书尝试（较严车机可能拒绝）")
         }
         synchronized(this) {
             if (peerKey.startsWith("usb:") && usbReplugRequired.get()) {

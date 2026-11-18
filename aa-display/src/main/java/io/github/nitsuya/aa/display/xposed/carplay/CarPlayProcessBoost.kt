@@ -89,7 +89,7 @@ object CarPlayProcessBoost {
         val pid = try {
             am.runningAppProcesses
                 ?.firstOrNull { it.processName == TARGET_PACKAGE }?.pid ?: -1
-        } catch (e: Throwable) {
+        } catch (_: Throwable) {
             -1
         }
         if (pid == -1) {
