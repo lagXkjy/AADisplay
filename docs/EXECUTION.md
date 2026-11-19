@@ -228,7 +228,7 @@ Keep-awake 硬规则：
 | | `scrollPane` **oneway** | 方控滚轮 / touchpad → 窗内滚动 |
 | Recents | `getRecentTask` | `HostRecentsOverlay`：左=PRIMARY 栈，中=SECONDARY，右=手机 |
 | IME | `hideIme` **oneway** / `getImePane` | Host「收起键盘」chip；-1 隐藏 / 0·1 正在显示 IME 的窗 |
-| HUD | `getHidCursorOverlay` / `reportHidShellOverlay` **oneway** / `drainHidShellTouches` | Host 每帧拉 BT 鼠标光标；Recents/Picker 打开时触控走 shell 队列 |
+| HUD | `getHidCursorOverlay` / `reportHidShellOverlay` **oneway** / `drainHidShellTouches` / `drainHidChromeKeys` | Host 每帧拉 BT 鼠标光标 + shell 触控队列 + 飞鼠 d-pad/OK 键（Recents/Picker 打开时） |
 | 仪表 | `getClusterArtJpeg` | 封面（system 内存/盘缓存；SELinux 不开放 `/data/system`） |
 | DPI | `setVdDensityDpi` / `getVdDensityDpi` / `getEffectiveVdDensityDpi` | 状态页设置 + Host 上报（`DisplayDpiStore`） |
 | CarPlay 会话 | `reportCarPlaySessionLive` **oneway** / `isCarPlaySessionLive` | AAP / CarPlay live 位 → Delay Destroy 挂起 + ProcessBoost + 音频 arm |
@@ -370,7 +370,10 @@ flowchart TB
 | Ctrl + R 或 Ctrl + Tab 或 App Switch | Recents（`showHidRecentTask`） |
 | Ctrl + S | 对调两窗 |
 | PgUp / PgDn（无 Ctrl） | 上一曲 / 下一曲（飞鼠无媒体键时；走 `pressKey` 路径，消费不注入） |
-| 其它物理键 | `inject` 到当前焦点窗 |
+| **OK（DPAD_CENTER / ENTER，仅飞鼠 combo 设备）** | 短按 → 对调两窗（全屏 → 切可见窗）；长按 ≥500 ms 松手 → Recents |
+| **← / →（仅飞鼠 combo 设备）** | 分屏：短按 = 方向键进焦点窗（应用内导航，立即可用）；**长按（≥500 ms 触发）持续调比例：每 200 ms ±5%（→ 右 / ← 左）**，**到 0.2/0.8 边界后继续按住 → 进全屏（← → 右窗 / → → 左窗，与分隔条拖过边缘同语义）**，松手停止（长按手势松手绝不触发切窗）。全屏：短按 = 切可见窗（与短按 OK 同义）；**长按 = 解除全屏回到分屏并继续持续调比例**（800 ms 内不回弹），松手停止 |
+| **↑ / ↓（仅飞鼠 combo 设备）** | 上一曲 / 下一曲（同 `pressKey` 媒体路径，消费不注应用；供无媒体键的上下左右+OK 飞鼠）。Ctrl+↑/↓ 仍是比例调整；普通外接键盘 ↑/↓ 仍注焦点窗 |
+| Recents / Picker 打开时：d-pad / OK / ESC（任意外接键盘） | 方向键移焦点（列内上/下、跨列左/右；Picker 网格 ±1 / ±6 列），OK 确认（× 关应用 / 启动 / 添加应用 / 选中应用），ESC 关闭；经 `drainHidChromeKeys` 拉到 App 进程，焦点框由 Host GL 绘制 |
 
 **折叠屏 / 多面板注意**
 
@@ -399,6 +402,8 @@ flowchart TB
 - 右 = 手机 DEFAULT_DISPLAY
 
 点卡片 → 既有任务 `moveTaskToFront`，冷启 `startActivityOnPaneForUser`；Close → `removeTask`。手机列无拖拽（`moveTaskIdToPane` 已删），搬进车机窗用左/中底栏「添加应用」→ `HostAppPickerOverlay`（选中后按 live task 搬迁/冷启）。
+
+**键盘（飞鼠）**：d-pad 移焦点（每卡片两个停靠：× 关闭 / 启动；列底「添加应用」），OK 确认，ESC 关闭；Picker 网格 d-pad 移动 + OK 启动。
 
 ---
 

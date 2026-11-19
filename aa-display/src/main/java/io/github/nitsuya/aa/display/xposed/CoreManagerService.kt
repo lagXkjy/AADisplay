@@ -275,6 +275,7 @@ class CoreManagerService private constructor() : ICoreManager.Stub() {
                 mSplitController?.hidChrome?.reset()
             } else {
                 clearHidShellTouchQueue()
+                clearHidShellKeyQueue()
             }
             PhoneHidRedirect.onShellCaptureChanged(capture)
         }
@@ -416,6 +417,108 @@ class CoreManagerService private constructor() : ICoreManager.Stub() {
         fun clearHidShellTouchQueue() {
             synchronized(hidShellTouchLock) {
                 hidShellTouchQueue.clear()
+            }
+        }
+
+        private const val HID_SHELL_KEY_QUEUE_MAX = 32
+        private val hidShellKeyLock = Any()
+        /** Flat triplets: action (0=DOWN), keyCode, repeatCount. */
+        private val hidShellKeyQueue = ArrayDeque<Float>(HID_SHELL_KEY_QUEUE_MAX * 3)
+
+        /** Phone-HID chrome key (飞鼠 d-pad / OK) for the open Host Recents / picker. */
+        fun enqueueHidShellKey(action: Int, keyCode: Int, repeat: Int) {
+            synchronized(hidShellKeyLock) {
+                while (hidShellKeyQueue.size >= HID_SHELL_KEY_QUEUE_MAX * 3) {
+                    hidShellKeyQueue.removeFirst()
+                    hidShellKeyQueue.removeFirst()
+                    hidShellKeyQueue.removeFirst()
+                }
+                hidShellKeyQueue.addLast(action.toFloat())
+                hidShellKeyQueue.addLast(keyCode.toFloat())
+                hidShellKeyQueue.addLast(repeat.toFloat())
+            }
+        }
+
+        fun drainHidShellKeysLocked(): FloatArray {
+            synchronized(hidShellKeyLock) {
+                if (hidShellKeyQueue.isEmpty()) return FloatArray(0)
+                val out = FloatArray(hidShellKeyQueue.size)
+                var i = 0
+                while (hidShellKeyQueue.isNotEmpty()) {
+                    out[i++] = hidShellKeyQueue.removeFirst()
+                }
+                return out
+            }
+        }
+
+        fun clearHidShellKeyQueue() {
+            synchronized(hidShellKeyLock) {
+                hidShellKeyQueue.clear()
+            }
+        }
+
+        /**
+         * 飞鼠 OK short-press on the divider: split → swap stacks (mouse parity);
+         * fullscreen → flip the visible pane (same as seam tap).
+         */
+        fun hidOkDividerTap(): Boolean {
+            return try {
+                val c = mSplitController ?: return false
+                if (SplitPane.isFullscreenPane(c.mFullscreenPane)) {
+                    val other = if (c.mFullscreenPane == SplitPane.PRIMARY) {
+                        SplitPane.SECONDARY
+                    } else {
+                        SplitPane.PRIMARY
+                    }
+                    c.setSplitFullscreen(other)
+                    publishLockedFullscreenFlip(other)
+                } else {
+                    swapHidPanes()
+                }
+                mSessionPolicy?.onVirtualDisplayUserInteraction()
+                true
+            } catch (e: Throwable) {
+                logDebug(TAG, "hidOkDividerTap: ${e.message}")
+                false
+            }
+        }
+
+        /**
+         * 飞鼠 ←/→ long-press in fullscreen: exit to split (→ continuous ratio
+         * adjust resumes). [c.setSplitRatio] while fullscreen only stashes the exit
+         * ratio; the following NONE restore applies it in one VD resize.
+         */
+        fun exitFullscreenFromHid(): Boolean {
+            return try {
+                val c = mSplitController ?: return false
+                if (!SplitPane.isFullscreenPane(c.mFullscreenPane)) return true
+                c.setSplitRatio(SplitPane.clampRatio(c.mRatioBeforeFullscreen))
+                c.setSplitFullscreen(SplitPane.FULLSCREEN_NONE)
+                mSessionPolicy?.onVirtualDisplayUserInteraction()
+                log(TAG, "hid long-press dir → exit fullscreen")
+                true
+            } catch (e: Throwable) {
+                logDebug(TAG, "exitFullscreenFromHid: ${e.message}")
+                false
+            }
+        }
+
+        /**
+         * 飞鼠 ←/→ kept held at the 0.2/0.8 ratio stop → push past it into
+         * fullscreen (divider edge-drag parity: left → SECONDARY, right → PRIMARY).
+         */
+        fun enterFullscreenFromHid(pane: Int): Boolean {
+            return try {
+                val c = mSplitController ?: return false
+                if (!SplitPane.isValid(pane)) return false
+                if (SplitPane.isFullscreenPane(c.mFullscreenPane)) return true
+                c.setSplitFullscreen(pane)
+                mSessionPolicy?.onVirtualDisplayUserInteraction()
+                log(TAG, "hid long-press dir → fullscreen pane=$pane")
+                true
+            } catch (e: Throwable) {
+                logDebug(TAG, "enterFullscreenFromHid: ${e.message}")
+                false
             }
         }
 
@@ -1043,6 +1146,8 @@ class CoreManagerService private constructor() : ICoreManager.Stub() {
     }
 
     override fun drainHidShellTouches(): FloatArray = drainHidShellTouchesLocked()
+
+    override fun drainHidChromeKeys(): FloatArray = drainHidShellKeysLocked()
 
     /**
      * One transaction carrying the [hidCursorOverlaySnapshot] (11 floats) plus the

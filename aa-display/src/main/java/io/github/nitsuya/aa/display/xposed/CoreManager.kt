@@ -330,6 +330,15 @@ object CoreManager : ICoreManager, DeathRecipient {
         }
     }
 
+    override fun drainHidChromeKeys(): FloatArray {
+        return try {
+            getService()?.drainHidChromeKeys() ?: FloatArray(0)
+        } catch (e: Throwable) {
+            Log.e(TAG, "drainHidChromeKeys failed", e)
+            FloatArray(0)
+        }
+    }
+
     override fun hidShellSnapshot(): FloatArray {
         return try {
             getService()?.hidShellSnapshot() ?: FloatArray(0)

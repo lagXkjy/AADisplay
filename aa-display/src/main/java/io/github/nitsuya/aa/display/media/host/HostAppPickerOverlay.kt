@@ -16,6 +16,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.util.Log
+import android.view.KeyEvent
 import android.view.MotionEvent
 import io.github.nitsuya.aa.display.BuildConfig
 import io.github.nitsuya.aa.display.CoreApi
@@ -87,6 +88,13 @@ object HostAppPickerOverlay {
     @Volatile
     private var scrollY = 0f
 
+    /**
+     * Keyboard focus (飞鼠 d-pad): index into the flat app list (headers skipped),
+     * matching the left→right, top→bottom draw order. -1 = none (grid not loaded).
+     */
+    @Volatile
+    private var focusApp = -1
+
     private var touchDownY = 0f
     private var touchDownScroll = 0f
     private var touchMoved = false
@@ -154,6 +162,7 @@ object HostAppPickerOverlay {
         targetPane = pane
         scrollY = 0f
         touchMoved = false
+        focusApp = 0
         // Mark visible before closing Recents so shell-capture does not drop in between.
         visible.set(true)
         HostRecentsOverlay.close()
@@ -247,6 +256,97 @@ object HostAppPickerOverlay {
             closeTop + h * CLOSE_H * 0.68f,
             closeTextPaint,
         )
+
+        // Keyboard focus ring around the focused cell (inside the grid clip region above
+        // would be lost — redraw on the unclipped canvas so edge cells stay visible).
+        drawFocusRing(canvas, w, h, padX, gridTop, cellH)
+    }
+
+    private fun drawFocusRing(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        padX: Float,
+        gridTop: Float,
+        cellH: Float,
+    ) {
+        val focus = focusApp
+        if (focus < 0) return
+        val closeTop = h * (1f - CLOSE_BOTTOM - CLOSE_H)
+        val gridBottom = closeTop - h * 0.015f
+        val cellW = (w - padX * 2f) / COLS
+        var y = gridTop - scrollY
+        var col = 0
+        var appIdx = 0
+        for (row in rows) {
+            when (row) {
+                is Row.Header -> {
+                    if (col != 0) {
+                        y += cellH
+                        col = 0
+                    }
+                    y += h * HEADER_H
+                }
+                is Row.App -> {
+                    if (appIdx == focus) {
+                        val cx = padX + col * cellW + cellW / 2f
+                        val ring = h * 0.01f
+                        tmpRect.set(cx - cellW / 2f + ring, y + ring, cx + cellW / 2f - ring, y + cellH - ring)
+                        val fp = focusRingPaint
+                        fp.strokeWidth = (h * 0.006f).coerceAtLeast(3f)
+                        canvas.drawRoundRect(tmpRect, ring * 2f, ring * 2f, fp)
+                        return
+                    }
+                    appIdx++
+                    col++
+                    if (col >= COLS) {
+                        col = 0
+                        y += cellH
+                    }
+                }
+            }
+        }
+    }
+
+    private val focusRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF40C4FF.toInt()
+        style = Paint.Style.STROKE
+    }
+
+    /**
+     * 飞鼠 remote key (drained from system_server while shell capture is on):
+     * d-pad moves focus across the grid (left/right ±1, up/down ±[COLS]),
+     * OK launches the focused app, ESC closes the picker.
+     */
+    fun onKey(keyCode: Int): Boolean {
+        if (!visible.get()) return false
+        when (keyCode) {
+            KeyEvent.KEYCODE_ESCAPE -> {
+                close()
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                val apps = rows.filterIsInstance<Row.App>().size
+                if (apps == 0) return false
+                val dir = if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
+                focusApp = (focusApp + dir).coerceIn(0, apps - 1)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                val apps = rows.filterIsInstance<Row.App>().size
+                if (apps == 0) return false
+                val dir = if (keyCode == KeyEvent.KEYCODE_DPAD_UP) -COLS else COLS
+                focusApp = (focusApp + dir).coerceIn(0, apps - 1)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                val entry = rows.filterIsInstance<Row.App>().getOrNull(focusApp)?.entry
+                    ?: return false
+                launch(entry)
+                return true
+            }
+            else -> return false
+        }
     }
 
     private fun drawAppCell(

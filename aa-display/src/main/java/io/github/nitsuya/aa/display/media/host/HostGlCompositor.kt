@@ -1254,6 +1254,10 @@ class HostGlCompositor(
             shellTouches = runCatching { CoreApi.drainHidShellTouches() }.getOrNull() ?: FloatArray(0)
         }
         dispatchHidShellTouches(shellTouches)
+        if (HostRecentsOverlay.isVisible() || HostAppPickerOverlay.isVisible()) {
+            val keys = runCatching { CoreApi.drainHidChromeKeys() }.getOrNull() ?: FloatArray(0)
+            dispatchHidShellKeys(keys)
+        }
         val fingerChrome = HostInputBridge.isChromeGestureActive()
         if (!fingerChrome && snap.size >= 11) {
             // Allow 0..1 so HID divider edge-drag preview can pass MIN/MAX.
@@ -1312,6 +1316,30 @@ class HostGlCompositor(
                 val y = copy[i + 2].coerceIn(0f, 1f)
                 i += 3
                 runCatching { HostInputBridge.injectNormalized(x, y, action) }
+            }
+        }
+    }
+
+    /**
+     * 飞鼠 remote d-pad / OK → Host Recents / picker focus + confirm (system_server
+     * queues them while shell capture is on). Flat triplets: action, keyCode, repeat.
+     * Only ACTION_DOWN (incl. repeats) are dispatched; the overlays are single-event.
+     */
+    private fun dispatchHidShellKeys(keys: FloatArray) {
+        if (keys.isEmpty()) return
+        val copy = keys.copyOf()
+        mainHandler.post {
+            var i = 0
+            while (i + 2 < copy.size) {
+                val action = copy[i].toInt()
+                val keyCode = copy[i + 1].toInt()
+                i += 3
+                if (action != 0) continue
+                if (HostAppPickerOverlay.isVisible()) {
+                    runCatching { HostAppPickerOverlay.onKey(keyCode) }
+                } else if (HostRecentsOverlay.isVisible()) {
+                    runCatching { HostRecentsOverlay.onKey(keyCode) }
+                }
             }
         }
     }

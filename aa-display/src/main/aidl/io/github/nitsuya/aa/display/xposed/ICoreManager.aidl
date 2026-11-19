@@ -227,4 +227,12 @@ interface ICoreManager {
      * Appended at end for Stub ordinals; requires system_server reload (reboot).
      */
     float[] hidShellSnapshot();
+
+    /**
+     * Drains queued phone-BT chrome **keys** for the open Host Recents / app-picker
+     * (飞鼠 remote d-pad / OK). Flat triplets: action (0=DOWN), keyCode, repeatCount.
+     * Only populated while [reportHidShellOverlay] is true; empty when idle.
+     * Appended at end for Stub ordinals; requires system_server reload (reboot).
+     */
+    float[] drainHidChromeKeys();
 }

@@ -4,6 +4,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.Log
+import android.view.KeyEvent
 import android.view.MotionEvent
 import io.github.nitsuya.aa.display.CoreApi
 import io.github.nitsuya.aa.display.model.RecentTaskInfo
@@ -76,17 +77,116 @@ object HostRecentsOverlay {
         color = 0xFFFFFFFF.toInt()
         textAlign = Paint.Align.CENTER
     }
+    private val focusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF40C4FF.toInt()
+        style = Paint.Style.STROKE
+    }
     private val tmpRect = RectF()
+
+    /**
+     * Keyboard focus (飞鼠 d-pad): column 0..2, then a linear stop within it —
+     * each card contributes two stops in top→bottom order (0=× close, 1=launch);
+     * pane columns end with the「添加应用」stop.
+     */
+    @Volatile
+    private var focusCol = 0
+    @Volatile
+    private var focusStop = 1
 
     fun isVisible(): Boolean = visible.get()
 
     fun open() {
         if (visible.compareAndSet(false, true)) {
             refresh()
+            resetFocus()
             Log.i(TAG, "CarPlay recents overlay opened")
             HidShellOverlayGate.sync()
         } else {
             refresh()
+        }
+    }
+
+    /** Default focus: first card of the PRIMARY column, launch part (not the ×). */
+    private fun resetFocus() {
+        focusCol = 0
+        focusStop = if (columnPrimary.isNotEmpty()) 1 else stopsIn(0) - 1
+        if (stopsIn(0) <= 0) focusStop = -1
+    }
+
+    private fun stopsIn(col: Int): Int {
+        val size = when (col) {
+            0 -> columnPrimary.size
+            1 -> columnSecondary.size
+            else -> columnPhone.size
+        }
+        return size * 2 + if (col <= 1) 1 else 0
+    }
+
+    /**
+     * 飞鼠 remote key (drained from system_server while shell capture is on):
+     * d-pad moves focus (up/down within a column, left/right across columns),
+     * OK confirms the focused stop (× close / launch / 添加应用), ESC dismisses.
+     */
+    fun onKey(keyCode: Int): Boolean {
+        if (!visible.get()) return false
+        when (keyCode) {
+            KeyEvent.KEYCODE_ESCAPE -> {
+                close()
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                val dir = if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
+                val col = (focusCol + dir).coerceIn(0, 2)
+                if (col != focusCol) {
+                    focusStop = minOf(focusStop, stopsIn(col) - 1).coerceAtLeast(0)
+                    focusCol = col
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                val dir = if (keyCode == KeyEvent.KEYCODE_DPAD_UP) -1 else 1
+                focusStop = (focusStop + dir).coerceIn(0, stopsIn(focusCol) - 1)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                confirmFocus()
+                return true
+            }
+            else -> return false
+        }
+    }
+
+    private fun confirmFocus() {
+        val col = focusCol
+        val s = focusStop
+        val list = when (col) {
+            0 -> columnPrimary
+            1 -> columnSecondary
+            else -> columnPhone
+        }
+        val pane = when (col) {
+            0 -> SplitPane.PRIMARY
+            1 -> SplitPane.SECONDARY
+            else -> -1
+        }
+        if (col <= 1 && s == list.size * 2) {
+            // Bottom「添加应用」→ app picker for that pane.
+            close()
+            HostAppPickerOverlay.show(pane)
+            return
+        }
+        val idx = s / 2
+        if (idx >= list.size) return
+        val item = list[idx]
+        if (s % 2 == 0) {
+            closeItem(item, col)
+            if (columnPrimary.isEmpty() && columnSecondary.isEmpty() && columnPhone.isEmpty()) {
+                close()
+            } else {
+                focusStop = minOf(focusStop, stopsIn(col) - 1).coerceAtLeast(0)
+            }
+        } else {
+            launchItem(item, pane)
         }
     }
 
@@ -127,9 +227,9 @@ object HostRecentsOverlay {
         canvas.drawLine(w / 3f, 0f, w / 3f, h.toFloat(), dividerPaint)
         canvas.drawLine(w * 2f / 3f, 0f, w * 2f / 3f, h.toFloat(), dividerPaint)
 
-        drawColumn(canvas, w / 6f, columnPrimary, w, h, showAdd = true)
-        drawColumn(canvas, w / 2f, columnSecondary, w, h, showAdd = true)
-        drawColumn(canvas, w * 5f / 6f, columnPhone, w, h, showAdd = false)
+        drawColumn(canvas, w / 6f, columnPrimary, w, h, showAdd = true, focus = if (focusCol == 0) focusStop else -1)
+        drawColumn(canvas, w / 2f, columnSecondary, w, h, showAdd = true, focus = if (focusCol == 1) focusStop else -1)
+        drawColumn(canvas, w * 5f / 6f, columnPhone, w, h, showAdd = false, focus = if (focusCol == 2) focusStop else -1)
     }
 
     private fun addBtnTopNorm(): Float = 1f - ADD_BTN_BOTTOM - ADD_BTN_H
@@ -141,11 +241,13 @@ object HostRecentsOverlay {
         w: Int,
         h: Int,
         showAdd: Boolean,
+        focus: Int,
     ) {
         val cardW = w * CARD_W_FRAC
         val thumbH = h * CARD_H
         val gap = h * GAP
         val startY = h * START_Y
+        focusPaint.strokeWidth = (h * 0.006f).coerceAtLeast(3f)
 
         for ((i, item) in items.withIndex()) {
             val y = startY + i * (thumbH + gap)
@@ -187,6 +289,16 @@ object HostRecentsOverlay {
             textPaint.textSize = h * 0.026f
             val label = item.label ?: item.packageName ?: "…"
             canvas.drawText(label, centerX, y + thumbH * LABEL_BASELINE_IN_CARD, textPaint)
+
+            // Keyboard focus ring: × stop sits on the icon, launch stop on the label area.
+            when (focus) {
+                i * 2 -> canvas.drawCircle(centerX, iconCy, closeR * 1.25f, focusPaint)
+                i * 2 + 1 -> {
+                    val ring = h * 0.012f
+                    tmpRect.set(x + ring, y + thumbH * 0.55f, x + cardW - ring, y + thumbH - ring * 0.4f)
+                    canvas.drawRoundRect(tmpRect, ring * 1.5f, ring * 1.5f, focusPaint)
+                }
+            }
         }
 
         if (showAdd) {
@@ -197,6 +309,11 @@ object HostRecentsOverlay {
             canvas.drawRoundRect(tmpRect, addH * 0.2f, addH * 0.2f, addPaint)
             textPaint.textSize = h * 0.028f
             canvas.drawText("添加应用", centerX, addY + addH * 0.68f, textPaint)
+            if (focus == items.size * 2) {
+                val ring = h * 0.012f
+                tmpRect.set(x + ring, addY + ring, x + cardW - ring, addY + addH - ring * 0.4f)
+                canvas.drawRoundRect(tmpRect, ring * 1.5f, ring * 1.5f, focusPaint)
+            }
         }
     }
 

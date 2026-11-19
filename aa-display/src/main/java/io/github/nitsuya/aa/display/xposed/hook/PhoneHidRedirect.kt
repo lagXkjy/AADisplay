@@ -59,6 +59,13 @@ object PhoneHidRedirect {
     private const val ABS_REMAP_JUMP_FRAC = 0.35f
     /** Per-event soft clamp while [pointerHotplugSettleUntil] is armed. */
     private const val SETTLE_DELTA_CLAMP_FRAC = 0.12f
+    /**
+     * 飞鼠 combo-remote key long-press threshold: OK → Recents on release,
+     * ←/→ → split-ratio nudge on release (fullscreen → pane flip).
+     */
+    private const val KEY_LONG_PRESS_MS = 500L
+    /** While a long-pressed ←/→ holds, repeat ratio ±5% at this cadence until release. */
+    private const val DIR_NUDGE_REPEAT_MS = 200L
 
     private var installAttempted = false
     private var keyHook: XC_MethodHook.Unhook? = null
@@ -85,6 +92,82 @@ object PhoneHidRedirect {
 
     private var savedFilter: Any? = null
     private var hidFilter: InputFilter? = null
+
+    /** 飞鼠 OK-key divider gesture state (combo-remote keys only). */
+    @Volatile private var okHoldActive = false
+    @Volatile private var okLongFired = false
+    private var okDownTime = 0L
+    private val okHandler = SafeHandler(Looper.getMainLooper())
+    private val okLongPressRunnable = Runnable {
+        if (okHoldActive && !CoreManagerService.aaUiShellCapture) {
+            okLongFired = true
+            log(TAG, "OK long-press armed → Recents on release")
+        }
+    }
+    /** 飞鼠 ←/→ hold state (combo-remote keys only). */
+    @Volatile private var dirHoldActive = false
+    @Volatile private var dirHoldKeyCode = KeyEvent.KEYCODE_DPAD_LEFT
+    @Volatile private var dirDownInjected = false
+    @Volatile private var dirNudging = false
+    /** Uptime of the last long-press fullscreen exit — debounce the boundary re-entry. */
+    @Volatile private var dirJustExitedFullscreenAt = 0L
+    private var dirDownTime = 0L
+    /** Long-press crossed: split → start the ratio-nudge loop; fullscreen → exit
+     *  to split first (trigger the split change), then the same loop. */
+    private val dirLongPressRunnable = Runnable {
+        if (!dirHoldActive || CoreManagerService.aaUiShellCapture) return@Runnable
+        if (isHidFullscreen()) {
+            if (!CoreManagerService.exitFullscreenFromHid()) return@Runnable
+            dirJustExitedFullscreenAt = SystemClock.uptimeMillis()
+        }
+        dirNudging = true
+        okHandler.removeCallbacks(dirNudgeRunnable)
+        okHandler.post(dirNudgeRunnable)
+        log(TAG, "dir long-press → continuous ratio adjust")
+    }
+    /** Continuous ±5% nudge while ←/→ is held; stops at the 0.2/0.8 stops. */
+    private val dirNudgeRunnable = Runnable { nudgeDirOnce() }
+
+    private fun nudgeDirOnce() {
+        if (!dirHoldActive || CoreManagerService.aaUiShellCapture) {
+            dirNudging = false
+            return
+        }
+        if (isHidFullscreen()) {
+            // Long-press in fullscreen: exit already requested — keep the loop alive;
+            // the nudge is a no-op until the controller leaves fullscreen.
+            okHandler.postDelayed(dirNudgeRunnable, DIR_NUDGE_REPEAT_MS)
+            return
+        }
+        val left = dirHoldKeyCode == KeyEvent.KEYCODE_DPAD_LEFT
+        val ratio = CoreManagerService.hidCursorOverlaySnapshot().getOrElse(9) { 0.5f }
+        if ((left && ratio <= SplitPane.MIN_RATIO + 0.001f) ||
+            (!left && ratio >= SplitPane.MAX_RATIO - 0.001f)
+        ) {
+            // Still held at the ratio stop → push past the edge into fullscreen
+            // (divider edge-drag parity: left → SECONDARY, right → PRIMARY).
+            // Debounced right after a long-press fullscreen exit: the restored
+            // ratio may sit on the boundary — do not bounce back in.
+            val reEnterAllowed =
+                SystemClock.uptimeMillis() - dirJustExitedFullscreenAt > 800L
+            if (!reEnterAllowed) {
+                dirNudging = false
+                return
+            }
+            val pane = if (left) SplitPane.SECONDARY else SplitPane.PRIMARY
+            if (!CoreManagerService.enterFullscreenFromHid(pane)) {
+                dirNudging = false
+                return
+            }
+            // Keep [dirNudging] so the trailing release settles as "stop adjust"
+            // instead of a fullscreen pane flip.
+            return
+        }
+        CoreManagerService.nudgeHidSplitRatio(if (left) -0.05f else 0.05f)
+        okHandler.postDelayed(dirNudgeRunnable, DIR_NUDGE_REPEAT_MS)
+    }
+    /** Per-device cache for [isComboRemoteDevice] (BT sources churn on (re)pair). */
+    private val comboRemoteCache = java.util.Collections.synchronizedMap(HashMap<Int, Boolean>())
 
     private var cursorX = 0f
     private var cursorY = 0f
@@ -142,6 +225,7 @@ object PhoneHidRedirect {
 
     fun onShellCaptureChanged(capture: Boolean) {
         if (!sessionLive || !filterInstalled) return
+        cancelKeyHolds()
         runCatching {
             if (capture) {
                 cancelPaneFinger()
@@ -219,6 +303,7 @@ object PhoneHidRedirect {
                 pointerDown = false
                 endDividerGesture(cancel = true)
                 shellGestureActive = false
+                cancelKeyHolds()
                 // A16: do NOT install InputFilter / inject AA viewports until a real
                 // external mouse/keyboard is present — otherwise phone touchscreen is
                 // routed through the filter+VIRTUAL viewports and lands on pane VDs.
@@ -232,6 +317,7 @@ object PhoneHidRedirect {
                 pointerDown = false
                 endDividerGesture(cancel = true)
                 shellGestureActive = false
+                cancelKeyHolds()
                 lastAbsSampleValid = false
                 pointerHotplugSettleUntil = 0L
                 runCatching { CoreManagerService.clearAaUiShellCapture() }
@@ -355,6 +441,45 @@ object PhoneHidRedirect {
     }
 
     /**
+     * 飞鼠-style combo remote: one external device reporting **keyboard + pointer**.
+     * Only such devices get the OK-key divider mapping — a plain external keyboard
+     * (ENTER = typing) or a mouse-only device must keep normal semantics.
+     */
+    private fun isComboRemoteDevice(deviceId: Int): Boolean {
+        if (deviceId <= 0) return false
+        comboRemoteCache[deviceId]?.let { return it }
+        val ok = runCatching {
+            val d = InputDevice.getDevice(deviceId) ?: return@runCatching false
+            !d.isVirtual && d.isExternal &&
+                hasFullSource(d.sources, InputDevice.SOURCE_KEYBOARD) &&
+                (hasFullSource(d.sources, InputDevice.SOURCE_MOUSE) ||
+                    hasFullSource(d.sources, InputDevice.SOURCE_MOUSE_RELATIVE) ||
+                    hasFullSource(d.sources, InputDevice.SOURCE_TOUCHPAD))
+        }.getOrDefault(false)
+        comboRemoteCache[deviceId] = ok
+        return ok
+    }
+
+    private fun isOkKey(keyCode: Int): Boolean = when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> true
+        else -> false
+    }
+
+    private fun isDirectionKey(keyCode: Int): Boolean = when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> true
+        else -> false
+    }
+
+    /** Keys the open Host Recents / picker understand (any external keyboard). */
+    private fun isShellNavKey(keyCode: Int): Boolean = when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+        KeyEvent.KEYCODE_ESCAPE -> true
+        else -> false
+    }
+
+    /**
      * Drop abs remap jumps; soft-clamp all deltas only during hot-plug settle.
      * Relative-axis devices are untouched outside the settle window.
      */
@@ -394,10 +519,12 @@ object PhoneHidRedirect {
                     maybeEnableHidForExternalPointer("device-add:$deviceId")
                 }
                 override fun onInputDeviceRemoved(deviceId: Int) {
+                    comboRemoteCache.remove(deviceId)
                     maybeEnableHidForExternalPointer("device-rm:$deviceId")
                 }
                 override fun onInputDeviceChanged(deviceId: Int) {
                     // BT stacks fire Changed while descriptors / viewports settle.
+                    comboRemoteCache.remove(deviceId)
                     if (sessionLive &&
                         hasExternalPointerDevice() &&
                         (isExternalPointerDeviceId(deviceId) || filterInstalled)
@@ -1033,6 +1160,7 @@ object PhoneHidRedirect {
                 KeyEvent.KEYCODE_WAKEUP,
                 KeyEvent.KEYCODE_SLEEP,
                 KeyEvent.KEYCODE_SOFT_SLEEP,
+
                 KeyEvent.KEYCODE_HOME,
                 KeyEvent.KEYCODE_BACK,
                 KeyEvent.KEYCODE_VOLUME_UP,
@@ -1119,7 +1247,42 @@ object PhoneHidRedirect {
                 return true
             }
             if (CoreManagerService.aaUiShellCapture) {
+                cancelKeyHolds()
+                // Host Recents / picker open: d-pad / OK drive the overlay (app drains
+                // via [drainHidChromeKeys]). DOWN is queued; UP is consumed here instead
+                // of leaking ENTER/ESC into the phone.
+                if (isShellNavKey(keyCode)) {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        CoreManagerService.enqueueHidShellKey(
+                            0, keyCode, event.repeatCount,
+                        )
+                    }
+                    return true
+                }
                 return CoreManagerService.injectHidAaUiKeyEvent()
+            }
+            // 飞鼠 combo remote: OK = divider entry; ←/→ = ratio (split) / pane
+            // flip (fullscreen) on long-press release.
+            if (isComboRemoteDevice(event.deviceId)) {
+                if (isOkKey(keyCode)) {
+                    return handleOkKey(event)
+                }
+                if (isDirectionKey(keyCode)) {
+                    return handleDirKey(event, keyCode)
+                }
+                // 飞鼠 remotes whose keys are only d-pad + OK: ↑/↓ double as
+                // previous/next track — same pressKey path as MEDIA_* / PgUp-PgDn.
+                val media = when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                    KeyEvent.KEYCODE_DPAD_DOWN -> KeyEvent.KEYCODE_MEDIA_NEXT
+                    else -> -1
+                }
+                if (media >= 0) {
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        CoreManagerService.dispatchHidMediaKey(media)
+                    }
+                    return true // consume UP / repeats — MediaSession owns it
+                }
             }
             CoreManagerService.injectHidKeyEvent(event)
         } catch (e: Throwable) {
@@ -1139,6 +1302,152 @@ object PhoneHidRedirect {
         KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
         KeyEvent.KEYCODE_HEADSETHOOK -> true
         else -> false
+    }
+
+    /**
+     * 飞鼠 OK (DPAD_CENTER / ENTER) — key entry to the split divider (shell overlay
+     * must be closed to reach here):
+     * - short press → swap panes (fullscreen → flip visible pane), mouse-parity;
+     * - long-press (≥ [KEY_LONG_PRESS_MS]) released → Recents.
+     * Always consumes so OK never reaches the focused app.
+     */
+    private fun handleOkKey(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (event.repeatCount == 0) {
+                okHoldActive = true
+                okLongFired = false
+                okDownTime = SystemClock.uptimeMillis()
+                okHandler.removeCallbacks(okLongPressRunnable)
+                okHandler.postDelayed(okLongPressRunnable, KEY_LONG_PRESS_MS)
+            }
+            return true // repeats consumed too
+        }
+        // UP / CANCEL
+        okHandler.removeCallbacks(okLongPressRunnable)
+        // Only a DOWN we armed ourselves may settle into a divider action. A DOWN
+        // consumed by the shell overlay (Recents / picker confirm) cancels the hold —
+        // when that overlay then closes, this trailing UP must NOT swap the panes.
+        val wasArmed = okHoldActive
+        val wasLong = okLongFired
+        cancelKeyHolds()
+        if (!wasArmed) return true
+        return when {
+            wasLong -> {
+                CoreManagerService.showHidRecentTask()
+                log(TAG, "OK long-press release → Recents")
+                true
+            }
+            event.action == KeyEvent.ACTION_UP -> {
+                CoreManagerService.hidOkDividerTap()
+                true
+            }
+            else -> true // CANCEL mid-hold — abort, no action
+        }
+    }
+
+    /**
+     * 飞鼠 ←/→ (combo remote, shell overlay must be closed):
+     * - split: DOWN/repeats inject into the focused app (navigation stays responsive);
+     *   release < [KEY_LONG_PRESS_MS] → UP into the app; release ≥ threshold →
+     *   CANCEL into the app + nudge ratio (→ right, ← left).
+     * - fullscreen: key is held back entirely; any release flips the visible pane
+     *   (same as OK / seam tap) — no ratio while fullscreen.
+     */
+    private fun handleDirKey(event: KeyEvent, keyCode: Int): Boolean {
+        val fullscreen = isHidFullscreen()
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (event.repeatCount == 0) {
+                dirHoldActive = true
+                dirHoldKeyCode = keyCode
+                dirDownTime = SystemClock.uptimeMillis()
+                okHandler.removeCallbacks(dirLongPressRunnable)
+                okHandler.postDelayed(dirLongPressRunnable, KEY_LONG_PRESS_MS)
+            }
+            // Split: keep app navigation responsive until the gesture turns into a
+            // ratio adjust (then the key "belongs" to the divider, not the app).
+            // Fullscreen: hold back everything — short-press is a pane-flip, and
+            // after a long-press exits to split the repeats would arrive as orphan
+            // UPs (the original DOWN was held back in fullscreen).
+            if (!fullscreen && (!dirNudging || event.repeatCount == 0)) {
+                CoreManagerService.injectHidKeyEvent(event)
+                dirDownInjected = true
+            }
+            return true
+        }
+        // Keys only ever arrive as DOWN / UP (no CANCEL for KeyEvent).
+        if (event.action != KeyEvent.ACTION_UP) return true
+        val wasArmed = dirHoldActive
+        val wasNudging = dirNudging
+        val downInjected = dirDownInjected
+        // Re-evaluate at release — the user may have peeled to fullscreen mid-hold.
+        val fs = isHidFullscreen()
+        // Stops the continuous nudge loop; if the DOWN reached the app, also finishes
+        // the key with a synthetic UP — no orphan held key.
+        cancelKeyHolds()
+        if (!wasArmed) return true
+        return try {
+            when {
+                // A long-press gesture (ratio adjust / fullscreen entry-exit) must
+                // settle as "stop" — never as a pane flip, even if the gesture
+                // crossed into fullscreen at the ratio stop.
+                wasNudging -> {
+                    // Continuous adjust stopped. If the gesture started in fullscreen
+                    // (DOWN held back) and exited to split with repeats injected, the
+                    // app needs the UP; otherwise [cancelKeyHolds] already released
+                    // the key with its synthetic UP.
+                    if (!downInjected) CoreManagerService.injectHidKeyEvent(event)
+                    log(TAG, "dir release → stop ratio adjust")
+                    true
+                }
+                fs -> {
+                    CoreManagerService.hidOkDividerTap() // fullscreen short-press → flip visible pane
+                    true
+                }
+                // Short press → UP into the app (skipped when [cancelKeyHolds]
+                // already released it with its synthetic UP).
+                else -> if (downInjected) true else CoreManagerService.injectHidKeyEvent(event)
+            }
+        } catch (e: Throwable) {
+            logDebug(TAG, "handleDirKey: ${e.message}")
+            true
+        }
+    }
+
+    /** Window session in fullscreen (one pane visible) — live VD layout, no IPC. */
+    private fun isHidFullscreen(): Boolean {
+        val layout = CoreManagerService.hidSplitLayout() ?: return false
+        return SplitPane.isFullscreenPane(layout.fullscreenPane)
+    }
+
+    /**
+     * Reset OK / ←/→ divider gesture state (session end / shell capture / release).
+     * A ←/→ DOWN that reached the app is finished with a synthetic UP so no
+     * orphan held-key survives the reset (overlay opened mid-hold, session end, …).
+     */
+    private fun cancelKeyHolds() {
+        if (okHoldActive) {
+            okHoldActive = false
+            okLongFired = false
+            okHandler.removeCallbacks(okLongPressRunnable)
+        }
+        if (dirNudging || dirHoldActive || dirDownInjected) {
+            okHandler.removeCallbacks(dirLongPressRunnable)
+            okHandler.removeCallbacks(dirNudgeRunnable)
+            if (dirDownInjected) {
+                runCatching {
+                    CoreManagerService.injectHidKeyEvent(
+                        KeyEvent(
+                            dirDownTime, SystemClock.uptimeMillis(),
+                            KeyEvent.ACTION_UP, dirHoldKeyCode, 0,
+                        ),
+                    )
+                }
+            }
+            dirHoldActive = false
+            dirDownInjected = false
+            dirNudging = false
+            dirDownTime = 0L
+        }
     }
 
     /**
