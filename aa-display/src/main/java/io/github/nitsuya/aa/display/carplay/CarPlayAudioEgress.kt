@@ -44,6 +44,27 @@ class CarPlayAudioEgress(
     private val profile: Profile,
 ) {
     private val running = AtomicBoolean(false)
+    /**
+     * 生命周期锁：[start] / [stop] / worker 退出拆流不得交叠（否则老 worker 的 finally
+     * 会拆掉新一代刚武装的 PCM 流）。
+     */
+    private val lifecycle = Any()
+    /**
+     * **外部释放闩**（releaseMediaStreams / re-SETUP 的 [stop]）。旧语义只有 `running`
+     * 的 CAS，**先到的 stop 会因为没有在 running 而整个丢失**：
+     * [io.github.nitsuya.aa.display.carplay.CarPlayRtspSession.setupAudioStream] 是
+     * `slot.getAndSet(egress)?.stop()` 再 `egress.start()` 两步，会话在两步之间被释放时，
+     * egress 会被从 slot 摘掉（stop 丢失）后又 `start()` —— 它的 `AudioPullRing` puller
+     * **永远没人拆**。system 采集环是单消费者，两条 cp-media 分食同一份 PCM → 两路都是
+     * 半包补静音 → 车机音频卡顿（每 40 ms 一个 20 ms 洞）。所以 stop 必须闩住后到的 start。
+     */
+    private val stopped = AtomicBoolean(false)
+    /**
+     * worker 代次。泵线程是这个 PCM 流**唯一**的读者，它退了 puller 必须同死（否则孤儿）；
+     * 但只有**仍是当前一代**的 worker 退出才允许拆，老一代的 finally 不能拆新一代刚武装的流。
+     */
+    // 只在 [lifecycle] 锁内读写，不需要原子类。
+    private var generation = 0
     @Volatile
     private var worker: Thread? = null
     @Volatile
@@ -63,54 +84,89 @@ class CarPlayAudioEgress(
         get() = running.get()
 
     fun start() {
-        if (!running.compareAndSet(false, true)) return
-        // SETUP 向车机声明的是 [Profile.audioFormatBit]，而包长 / RTP 步进按门面 PCM 实际
-        // 内容算。bit ↔ PcmKind 配错（或采集侧改了率但 bit 没改）只会让车机按错速率解我们
-        // 的包 → 静音 / 杂音，且日志上看不出来。建流时一次性核对。
-        val expectedBit = expectedFormatBitFor(profile.kind)
-        if (expectedBit != profile.audioFormatBit) {
-            Log.e(
+        synchronized(lifecycle) {
+            if (stopped.get()) {
+                Log.i(
+                    CarPlayConsts.TAG,
+                    "CarPlay ${profile.label} audio TX start refused — stream already released " +
+                        "(session torn down between SETUP and start)",
+                )
+                return
+            }
+            if (running.get()) return
+            running.set(true)
+            // SETUP 向车机声明的是 [Profile.audioFormatBit]，而包长 / RTP 步进按门面 PCM 实际
+            // 内容算。bit ↔ PcmKind 配错（或采集侧改了率但 bit 没改）只会让车机按错速率解我们
+            // 的包 → 静音 / 杂音，且日志上看不出来。建流时一次性核对。
+            val expectedBit = expectedFormatBitFor(profile.kind)
+            if (expectedBit != profile.audioFormatBit) {
+                Log.e(
+                    CarPlayConsts.TAG,
+                    "CarPlay ${profile.label} audio wire mismatch: audioFormat=" +
+                        "0x${profile.audioFormatBit.toString(16)} but the ${pcm.sampleRate}Hz/" +
+                        "${pcm.channels}ch stream expects 0x${expectedBit.toString(16)} " +
+                        "— HU will decode our packets wrong (silence / 杂音)",
+                )
+            }
+            // Re-assert capture arm (session live already arms; this recovers after
+            // MediaProjection onStop). Do not pair with disable on stop — DiPlay soft
+            // reconnect TEARDOWNs UDP briefly and must not unmute the phone speaker.
+            try {
+                CoreApi.setCarPlayAudioEgressEnabled(true)
+            } catch (e: Throwable) {
+                Log.w(CarPlayConsts.TAG, "setCarPlayAudioEgressEnabled(true) failed — silence expected", e)
+            }
+            pcm.start()
+            val startGeneration = ++generation
+            worker = thread(name = "carplay-audio-tx-${profile.label}", isDaemon = true) {
+                pump(startGeneration)
+            }
+            Log.i(
                 CarPlayConsts.TAG,
-                "CarPlay ${profile.label} audio wire mismatch: audioFormat=" +
-                    "0x${profile.audioFormatBit.toString(16)} but the ${pcm.sampleRate}Hz/" +
-                    "${pcm.channels}ch stream expects 0x${expectedBit.toString(16)} " +
-                    "— HU will decode our packets wrong (silence / 杂音)",
+                "CarPlay ${profile.label} audio TX started → $host:$dataPort (control=$controlPort)",
             )
         }
-        // Re-assert capture arm (session live already arms; this recovers after
-        // MediaProjection onStop). Do not pair with disable on stop — DiPlay soft
-        // reconnect TEARDOWNs UDP briefly and must not unmute the phone speaker.
-        try {
-            CoreApi.setCarPlayAudioEgressEnabled(true)
-        } catch (e: Throwable) {
-            Log.w(CarPlayConsts.TAG, "setCarPlayAudioEgressEnabled(true) failed — silence expected", e)
-        }
-        pcm.start()
-        worker = thread(name = "carplay-audio-tx-${profile.label}", isDaemon = true) { pump() }
-        Log.i(
-            CarPlayConsts.TAG,
-            "CarPlay ${profile.label} audio TX started → $host:$dataPort (control=$controlPort)",
-        )
     }
 
     fun stop() {
-        if (!running.compareAndSet(true, false)) return
-        // Close UDP so send() cannot block the TX thread after TEARDOWN; interrupt
-        // alone does not cancel an in-flight Binder pull.
-        try {
-            txSocket?.close()
-        } catch (_: Throwable) {
+        // 闩在 running 之前：未 start 的 egress 也要拆（幂等），并让后到的 start() 变 no-op。
+        synchronized(lifecycle) {
+            if (!stopped.compareAndSet(false, true)) return
+            running.set(false)
+            // Close UDP so send() cannot block the TX thread after TEARDOWN; interrupt
+            // alone does not cancel an in-flight Binder pull.
+            try {
+                txSocket?.close()
+            } catch (_: Throwable) {
+            }
+            txSocket = null
+            pcm.stop()
+            // 自拆时不能自断（worker finally 里调 stop 就是这种情况）。
+            worker?.takeIf { it !== Thread.currentThread() }?.interrupt()
+            worker = null
+            // Capture stays armed while CarPlayProjectionService reports session live;
+            // reportCarPlaySessionLive(false) is the only disarm path for soft reconnect.
+            Log.i(CarPlayConsts.TAG, "CarPlay ${profile.label} audio TX stopped")
         }
-        txSocket = null
-        pcm.stop()
-        worker?.interrupt()
-        worker = null
-        // Capture stays armed while CarPlayProjectionService reports session live;
-        // reportCarPlaySessionLive(false) is the only disarm path for soft reconnect.
-        Log.i(CarPlayConsts.TAG, "CarPlay ${profile.label} audio TX stopped")
     }
 
-    private fun pump() {
+    /**
+     * 泵线程退出收口：它退了就把 puller 同死拆干，否则采集环会被后续会话的流分食
+     * （单消费者）。正常 [stop] 已经拆过 → 这里 no-op；老一代泵（被新流取代）也不能拆
+     * 新一代的流。本类的 start 只发生一次（re-SETUP 另建新 egress），所以不重新开流。
+     */
+    private fun pumpExitTeardown(exitGeneration: Int) {
+        synchronized(lifecycle) {
+            if (stopped.get() || exitGeneration != generation) return
+            running.set(false)
+            pcm.stop()
+            worker?.takeIf { it !== Thread.currentThread() }?.interrupt()
+            worker = null
+            Log.i(CarPlayConsts.TAG, "CarPlay ${profile.label} audio pump exited — stream torn down")
+        }
+    }
+
+    private fun pump(exitGeneration: Int) {
         // Same process hosts GL compose / video encode / screen TCP — a single
         // scheduling dip >20 ms must not land in the audio cadence.
         try {
@@ -325,6 +381,9 @@ class CarPlayAudioEgress(
                 socket.close()
             } catch (_: Throwable) {
             }
+            // 泵线程是这个 PCM 流**唯一**的读者：它退了，puller 就必须同死（见
+            // [pumpExitTeardown]）。
+            pumpExitTeardown(exitGeneration)
             Log.i(CarPlayConsts.TAG, "CarPlay ${profile.label} audio TX thread done packets=$packets")
         }
     }

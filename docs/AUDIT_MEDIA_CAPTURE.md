@@ -133,7 +133,8 @@
 
 ## 6. 需要在最终审计里显式保留的**不变量**（不是 bug，是没写进代码的前提）
 
-1. **一个 `PcmKind` 同时只有一个 puller**。system 侧 `PcmRing` 与 `AudioPullRing` 都是**消费型**环（`pull` 即取走），两个消费者会分食同一 PCM（两路各半、各自短读补静音 → 双路都烂）。当前由三重事实保证：AAP 单会话单 `AapAudioEgress`（进程静态 `Profile`）、CarPlay 每 egress 一条流且 `slot.getAndSet().stop()` 先停旧、`ChannelOrchestrator` XOR。**新增协议 / 允许双通道并行 / 在门面里做 fan-out 时，这条必须先上硬保护**。**已加取证告警**：`PcmStreams.noteLive/noteDead` 在 `PcmStream.start/stop` 记账，同一 kind 出现两个不同实例的活跃流即打一行 `AADisplay_PcmStreams` WARN（不自动拆、不改变现有时序；现有建流顺序不会误报，因为告警在 `start()` 时点而旧流已在 `getAndSet().stop()` 里停）。更进一步的硬门（拒绝第二个 `start()`）会破坏「先建新流、后停旧流」的正常顺序，故不做。
+1. **一个 `PcmKind` 同时只有一个 puller**。system 侧 `PcmRing` 与 `AudioPullRing` 都是**消费型**环（`pull` 即取走），两个消费者会分食同一 PCM（两路各半、各自短读补静音 → 双路都烂）。当前由三重事实保证：AAP 单会话单 `AapAudioEgress`（进程静态 `Profile`）、CarPlay 每 egress 一条流且 `slot.getAndSet().stop()` 先停旧、`ChannelOrchestrator` XOR。**新增协议 / 允许双通道并行 / 在门面里做 fan-out 时，这条必须先上硬保护**。**已加取证告警**：`PcmStreams.noteLive/noteDead` 在 `PcmStream.start/stop` 记账，同一 kind 出现两个不同实例的活跃流即打一行 `AADisplay_PcmStreams` WARN（不自动拆、不改变现有时序；现有建流顺序不会误报，因为告警在 `start()` 时点而旧流已在 `getAndSet().stop()` 里停）。更进一步的硬门（在门面里拒绝第二个 `start()`）会破坏「先建新流、后停旧流」的正常顺序，故仍不做。
+   - **2025-11-21 真机命中（DiPlay 音频卡顿）**：不变量确实被破，但入口不是 fan-out，而是 **egress 生命周期**——`CarPlayAudioEgress.stop()` 旧语义靠 `running` CAS，**先到的 stop 会静默丢失**，而 `setupAudioStream` 是 `slot.getAndSet().stop()` → `egress.start()` 两步；iAP 在两步之间断开 → egress 被摘出 slot（stop 丢失）后又 `start()`，puller 从此无人拆（后续重连也不死）。当时的取证告警也只记「每 kind 最近一个」，孤儿被后一次 `noteLive` 覆盖 → 只响过一次。已收口：两条 CarPlay 流（PCM `CarPlayAudioEgress` + AAC `CarPlayAacAudioEgress`）加一次性 `stopped` 闩（stop 幂等且闩住后到的 start）+ worker `finally` 自拆（带代次门，老一代不能拆新一代的流，保住 MIB3 claim 阶段重试）；门面 `liveByKind` 改**集合**，孤儿全程可见（`PCM MEDIA has N live streams`）。硬门仍不在门面做。
 2. **共享 Host 显示 = 谁武装谁拆**（已代码化）；**画面门面（编码器/attach）也是同一资源** —— M1 修复后也已代码化（`VideoFeedPolicy.ownerKey` + `disarm(reason, ownerKey)`），门面上的跳过日志与 `HostDisplaySession` 同口径。
 3. **`MediaClock` 的四个时钟域例外**（L-B1）未变；任何一路改时间戳前先对齐 KDoc 列表。
 4. **`dormant` 的 mute / playback-capture / RENDER 升级路径**仍是有意保留（split 文档 §3），别在采集审计里当死代码删。
@@ -155,7 +156,7 @@
 | 供给缺口取证 | `CarPlay … audio short read deficit=…ms avail=…B ringDrop=…B`（手机侧环饿）/ `pull … took …ms (slowPulls=…)`（Binder 慢、上游环被削）/ 车侧 `underflow=` `droppedChunks`（线路侧）。AAP 侧同名 `AapAudio … short read deficit` |
 | 拆链 | `video feed disarm reason=…` + `HostDisplaySession stop reason=… displayId=…` 成对；**只应出现一次**，另一路后到时应见 `stop skip — armed by '…'`（若见 `video feed disarm` 早于出画路的 stop，就是 M1 现场） |
 
-本轮已改代码（见 §9），所以基线里新增了这几行可用于确认补齐生效：`video feed disarm skip — armed by '…', request '…'`、`video feed disarm reason=… owner=… cbFailures=0`、`AVC gop=…` 之后**不再有** `AVC worker … convertAvg=`（Surface 模式常态）、`PCM MEDIA has TWO live streams`（不应出现）、`HostGlCompositor rate report failed` / `video feed sink threw`（不应出现）。
+本轮已改代码（见 §9），所以基线里新增了这几行可用于确认补齐生效：`video feed disarm skip — armed by '…', request '…'`、`video feed disarm reason=… owner=… cbFailures=0`、`AVC gop=…` 之后**不再有** `AVC worker … convertAvg=`（Surface 模式常态）、`PCM MEDIA has TWO live streams`（不应出现；现同形改名为 `PCM <kind> has N live streams`，N≥2）不应出现；`audio TX/arm refused — stream already released` 不应在**正常会话**出现（它只在「释放与建流抢同一步」时出现，出现即表示未拆的孤儿已被拦住）、`HostGlCompositor rate report failed` / `video feed sink threw`（不应出现）。
 
 ---
 
@@ -190,6 +191,7 @@
 | D5 | `media/pcm/PcmStream.kt` | `bytesPerMs` 不再自算，由 `PcmStreams.open` 从 `AudioTapFormats.{MEDIA,SPEECH}_BYTES_PER_MS` 带入，环容量/水位与上层换算共用同一个数（第三处公式消失） |
 | D6 | `media/EgressVideoFeed.kt`（`canRecaptureCodec` KDoc） | 写清 AAP 用默认 `true` 的依据与「改这条默认值要真机 DHU 复测」；取值未改 |
 | §6.1 | `media/pcm/PcmStream.kt` | 单 puller-per-kind 不变量的**取证告警**（`liveByKind` + `noteLive/noteDead`，`AADisplay_PcmStreams` WARN）。不做硬门的原因：CarPlay 的正常建流顺序就是「先 open 新流、后停旧流」，硬门会误拒新流 |
+| §6.1 追加（2025-11-21） | `carplay/CarPlayAudioEgress.kt`、`carplay/CarPlayAacAudioEgress.kt`、`media/pcm/PcmStream.kt` | 真机命中的孤儿 puller：两路 CarPlay 流加外部释放闩（`stop()` 幂等、闩住后到的 `start()`）+ 泵/编码/pacer `finally` 自拆（`lifecycle` 锁 + worker 代次门，自拆不自 interrupt），取证 `liveByKind` 单值→集合。线路 / 节奏 / 握手 / claim 时序未动 |
 
 ### 9.2 结构性小改（M1）
 

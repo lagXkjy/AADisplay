@@ -44,6 +44,24 @@ class CarPlayAacAudioEgress(
     private val formatBit: Long,
 ) {
     private val running = AtomicBoolean(false)
+    /** 生命周期锁：[start] / [stop] / worker 退出拆流不得交叠。 */
+    private val lifecycle = Any()
+    /**
+     * **外部释放闩**（同 [CarPlayAudioEgress.stopped]）。AAC 的 `start()` 是**延后**的
+     * （等 modesChanged claim 才 startDeferredAac），所以 MIB3 / Audi 的窗口比 PCM 流
+     * 更长：SETUP 后、arm 前的任何 `releaseMediaStreams` / re-SETUP 都会在一个尚未 start 的
+     * egress 上 stop（旧语义下直接丢失），之后 [start] 就会拉起一个无人拆的
+     * `AudioPullRing` puller——单消费者采集环被分食，AAC 一路也会变成半包补静音的碎音频。
+     * 所以释放的 stop 必须闩住后到的 start。
+     */
+    private val stopped = AtomicBoolean(false)
+    /**
+     * worker 代次。编码 / pacer 任一退出都要把 PCM puller 同死拆干（否则孤儿），但
+     * **只有仍是当前一代的 worker** 才能拆——AAC 允许 claim 阶段重试（第一个
+     * startDeferredAac 里 MediaCodec 起不来 → 下一个 claim 再 start），老一代的 finally
+     * 不能拆新一代刚武装的流。外部释放不走这里（[stopped] 直接拦）。
+     */
+    private var generation = 0
     @Volatile private var encodeWorker: Thread? = null
     @Volatile private var txWorker: Thread? = null
     @Volatile private var txSocket: DatagramSocket? = null
@@ -67,9 +85,18 @@ class CarPlayAacAudioEgress(
     private val peakBehindMs = AtomicLong(0L)
     private val pulledBytes = AtomicLong(0L)
 
-    /** @return false when TX is already running. */
-    fun start(): Boolean {
-        if (!running.compareAndSet(false, true)) return false
+    /** @return false when TX is already running, or when this stream was already released. */
+    fun start(): Boolean = synchronized(lifecycle) {
+        if (stopped.get()) {
+            Log.i(
+                CarPlayConsts.TAG,
+                "CarPlay AAC media TX arm refused — stream already released " +
+                    "(session torn down between SETUP and claim)",
+            )
+            return false
+        }
+        if (running.get()) return false
+        running.set(true)
         // 无重采样器：门面 PCM 直接进配在协商速率上的 AAC 编码器，协商率 ≠ 采集率会从
         // 第一帧起跑调 / 时长错位（RtspSession 现强制 48 kHz；建流时核对，重采样接入前不静默错位）。
         if (sampleRate != pcm.sampleRate || CHANNELS != pcm.channels) {
@@ -86,33 +113,61 @@ class CarPlayAacAudioEgress(
             Log.w(CarPlayConsts.TAG, "setCarPlayAudioEgressEnabled(true) failed", e)
         }
         pcm.start()
-        encodeWorker = thread(name = "carplay-audio-aac-enc", isDaemon = true) { encodeLoop() }
-        txWorker = thread(name = "carplay-audio-aac-tx", isDaemon = true) { txLoop() }
+        val startGeneration = ++generation
+        encodeWorker = thread(name = "carplay-audio-aac-enc", isDaemon = true) {
+            encodeLoop(startGeneration)
+        }
+        txWorker = thread(name = "carplay-audio-aac-tx", isDaemon = true) { txLoop(startGeneration) }
         Log.i(
             CarPlayConsts.TAG,
             "CarPlay AAC media TX → $host:$dataPort control=$controlPort " +
                 "rate=$sampleRate format=0x${formatBit.toString(16)}",
         )
-        return true
+        true
     }
 
     fun stop() {
-        if (!running.compareAndSet(true, false)) return
+        // 闩在 running 之前：未 arm 的 egress 也要拆（幂等），并让后到的 start() 变 no-op。
+        synchronized(lifecycle) {
+            if (!stopped.compareAndSet(false, true)) return
+            running.set(false)
+            teardownWorkers()
+            Log.i(CarPlayConsts.TAG, "CarPlay AAC media TX stopped")
+        }
+    }
+
+    /** 实际拆摊（锁内调）：PCM 流 + 两个 worker。对未跑起来的都是 no-op。 */
+    private fun teardownWorkers() {
         try {
             txSocket?.close()
         } catch (_: Throwable) {
         }
         txSocket = null
         pcm.stop()
-        encodeWorker?.interrupt()
-        txWorker?.interrupt()
+        // 自拆时不能自断（worker finally 里拆就是这种情况）。
+        encodeWorker?.takeIf { it !== Thread.currentThread() }?.interrupt()
+        txWorker?.takeIf { it !== Thread.currentThread() }?.interrupt()
         encodeWorker = null
         txWorker = null
         auQueue.clear()
-        Log.i(CarPlayConsts.TAG, "CarPlay AAC media TX stopped")
     }
 
-    private fun encodeLoop() {
+    /**
+     * 编码 / pacer 线程退出收口：它退了就把 PCM puller 同死拆干（否则单消费者采集环
+     * 会被背面分食）。已被释放（[stopped]）或被新一代取代 → no-op。
+     */
+    private fun workerExitTeardown(exitGeneration: Int) {
+        synchronized(lifecycle) {
+            if (stopped.get() || exitGeneration != generation) return
+            // 两个 worker 都会走到这里（一个退出会断另一个）：只报第一次。
+            val hadWorkers = encodeWorker != null || txWorker != null
+            running.set(false)
+            teardownWorkers()
+            if (hadWorkers) Log.i(CarPlayConsts.TAG, "CarPlay AAC workers exited — stream torn down")
+        }
+    }
+
+    private fun encodeLoop(exitGeneration: Int) {
         // Same process hosts GL compose / video encode / screen TCP. The supply side
         // (ring → C2 → auQueue) must not lose cadence to that load — PCM pump / puller /
         // system reader all run URGENT_AUDIO (EXECUTION.md §14.1); the AAC pair missed it.
@@ -186,6 +241,10 @@ class CarPlayAacAudioEgress(
             if (running.get()) Log.w(CarPlayConsts.TAG, "CarPlay AAC encode ended", e)
         } finally {
             encoder.close()
+            // 编码线程退了就把整条 egress（含 PCM puller）同死拆干，不能留一个无人拆的
+            // puller 背面分食采集环。claim 阶段的重试（另一个 startDeferredAac）仍可
+            // 重新 start：它会拿新一代 + 重开 PCM 流。
+            workerExitTeardown(exitGeneration)
             Log.i(CarPlayConsts.TAG, "CarPlay AAC encode thread done pulled=${pulledBytes.get() / 1024}KB")
         }
     }
@@ -196,7 +255,7 @@ class CarPlayAacAudioEgress(
         }
     }
 
-    private fun txLoop() {
+    private fun txLoop(exitGeneration: Int) {
         // RTP pacer: a scheduling dip >20 ms must not land in the 21.3 ms cadence —
         // the pacer and the supply run URGENT_AUDIO (see [encodeLoop]).
         try {
@@ -386,6 +445,8 @@ class CarPlayAacAudioEgress(
                 socket.close()
             } catch (_: Throwable) {
             }
+            // RTP pacer 退出（非正常 stop）也不能只退自己：PCM puller 会孤儿。
+            workerExitTeardown(exitGeneration)
             Log.i(
                 CarPlayConsts.TAG,
                 "CarPlay AAC TX thread done packets=$packets " +

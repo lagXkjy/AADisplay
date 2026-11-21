@@ -142,23 +142,31 @@ object PcmStreams {
      * `slot.getAndSet(egress)?.stop()` 先停旧、`egress/ChannelOrchestrator` 的通道 XOR。
      * 新增协议 / 允许双通道并行 / 在门面里做 fan-out 时，这条必须先上保护。
      * 详见 docs/AUDIT_MEDIA_CAPTURE.md §6.1。
+     *
+     * 这里存**集合而不是「最近一个」**：单值记录会被后一次 `start()` 覆盖，一个从未
+     * `stop()` 的孤儿流（egress 生命周期泄漏）就再也看不到——而它正好在背面分食同一个环
+     * （真机上表现为半包静音补位 / 音频卡顿）。集合能让孤儿在整个会话期间可见。
      */
-    private val liveByKind = ConcurrentHashMap<PcmKind, PcmStream>()
+    private val liveByKind = ConcurrentHashMap<PcmKind, MutableSet<PcmStream>>()
 
     internal fun noteLive(kind: PcmKind, stream: PcmStream) {
-        val prior = liveByKind.put(kind, stream)
-        if (prior != null && prior !== stream) {
+        val live = liveByKind.computeIfAbsent(kind) { ConcurrentHashMap.newKeySet() }
+        live.add(stream)
+        if (live.size > 1) {
             Log.w(
                 TAG,
-                "PCM $kind has TWO live streams ('${prior.label}' + '${stream.label}') — " +
+                "PCM $kind has ${live.size} live streams (${live.joinToString("', '") { it.label }}) — " +
                     "the capture ring has one consumer; both pullers will split the same PCM. " +
-                    "Check the old egress stop order / a new protocol fan-out.",
+                    "Check the old egress stop order (a start() that lost its stop()) / a new protocol fan-out.",
             )
         }
     }
 
     internal fun noteDead(kind: PcmKind, stream: PcmStream) {
-        liveByKind.remove(kind, stream)
+        liveByKind.compute(kind) { _, live ->
+            live?.remove(stream)
+            if (live.isNullOrEmpty()) null else live
+        }
     }
 
     private const val TAG = "AADisplay_PcmStreams"
