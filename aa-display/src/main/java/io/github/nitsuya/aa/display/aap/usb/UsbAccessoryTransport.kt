@@ -47,9 +47,9 @@ class UsbAccessoryTransport(usb: UsbManager, val accessory: UsbAccessory) : Tran
     /** RX ring occupancy for diagnostics (health ticker). */
     fun ringUsed(): Int = ring.availableBytes()
 
-    // The accessory fd has no kernel send buffer (unlike a TCP socket), so an unbuffered write
-    // blocks per fragment on the USB bulk endpoint. Buffer so FrameWriter's per-fragment writes
-    // coalesce into one write per message at its flush() — fewer blocking syscalls on the pipe.
+    // A buffer so each frame is one write/flush at the frame boundary: the aap library flushes
+    // per frame (v1.6.0) and head units such as Hyundai/Kia (Mobis) parse one AAP frame per USB
+    // bulk transfer — coalescing frames into larger writes breaks them (kernel 16 KiB splits).
     // [fdOut] is wrapped in [timing] so a blocking stall (the HU's input endpoint not ready)
     // shows up with its size: ~200 ms stalls preceded the 11-09 HU-side TLS close_notify.
     private val fdOut = FileOutputStream(fd.fileDescriptor)

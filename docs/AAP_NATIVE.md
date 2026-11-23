@@ -70,4 +70,4 @@
 
 ## 协议来源
 
-`vendor/aare-aap`：vendored [prototux/AARE](https://github.com/prototux/AARE) `aap` 模块（GPL-3.0-or-later），当前 pin tag `v1.5.0`（无线 WPP 回 `phone_info`＋全链路 ping、音频 ack 停摆自愈、视频 ack 停摆自愈（`canSend` 时间闸）、证书拒绝三态、USB 断链链路快照、focus `focusHeard`、触控主屏优先；本地叠层见 `vendor/aare-aap/README.md`）。
+`vendor/aare-aap`：vendored [prototux/AARE](https://github.com/prototux/AARE) `aap` 模块（GPL-3.0-or-later），当前 pin tag `v1.6.0`（逐帧 flush / 16128 帧上限、ack 记账 session 校验、版本应答 6.2、bye-bye 全状态覆盖、无线 ADAPTER 握手与 dongle 快重试；本地叠层见 `vendor/aare-aap/README.md`）。

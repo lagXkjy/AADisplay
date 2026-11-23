@@ -252,8 +252,8 @@ class AapSourceSession(
         if (autoStarter != null) return
         if (updateStatus) onStatus("等待车机用无线 Android Auto 连接…")
         // Google's receiver library ignores every phone WPP message except pings and version
-        // responses until phone_info carries an instance id; the v1.5.0 bootstrap then pings the
-        // link itself (it closes after 10 s of silence). Same stable id as the session's
+        // responses until phone_info carries an instance id; the v1.6.0 bootstrap then pings the
+        // link itself (it closes after 15 s of silence). Same stable id as the session's
         // phone_info, so the receiver sees one phone.
         val connector = WirelessConnector(app, log,
             WirelessConnector.Options(bootstrap = WirelessBootstrap.Options(
@@ -977,12 +977,15 @@ class AapSourceSession(
             display?.requestKeyFrame()
         }
 
-        override fun onUiConfig(config: aap_protobuf.service.media.shared.message.UiConfigOuterClass.UiConfig) {
+        override fun onUiConfig(config: aap_protobuf.service.media.shared.message.UiConfigOuterClass.UiConfig, applied: () -> Unit) {
             Log.i(
                 AapConsts.TAG,
                 "AAP uiConfig margins=${config.margins} content=${config.contentInsets} " +
                     "stable=${config.stableContentInsets}",
             )
+            // The channel replies to the head unit once the layout is in place; ours never changes
+            // the projection layout from it, so confirm right away.
+            applied()
         }
     }
 

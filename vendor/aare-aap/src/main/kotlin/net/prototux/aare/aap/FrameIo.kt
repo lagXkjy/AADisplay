@@ -16,16 +16,19 @@ import java.lang.System
  * flushing the previous session's tail into the pipe after the phone reopens it — encrypted
  * frames this reader cannot decrypt, plus continuation fragments whose first frame was lost to
  * the reopen. Until the fresh (plaintext) version request arrives they are discarded, not fatal;
- * after it, orphan encrypted continuations are still tolerated. Without [drainStale] every one
- * of those is a session error, as before.
+ * after it, orphan encrypted continuations are still tolerated (the skipping set below covers the
+ * messages whose first frame arrived before TLS was up). Without [drainStale] every one of the
+ * stale frames is a session error.
  */
-class FrameReader(input: InputStream, private val cryptor: () -> Cryptor?, private val drainStale: Boolean = false) {
+class FrameReader(input: InputStream, private val log: AapLog? = null, private val cryptor: () -> Cryptor?, private val drainStale: Boolean = false) {
     private val input = DataInputStream(input.buffered(64 * 1024))
     private class Partial(val declaredTotal: Int, val buf: ByteArrayOutputStream)
 
     private val partial = HashMap<Int, Partial>()
     // Channels whose partial message has a plaintext fragment: the whole message then counts as plaintext.
     private val partialPlain = HashSet<Int>()
+    // Channels whose current message is being skipped: part of it came encrypted before TLS was up.
+    private val skipping = HashSet<Int>()
 
     /** Bytes received so far across all open partials; bounds memory across channels. */
     private var buffered = 0L
@@ -45,7 +48,7 @@ class FrameReader(input: InputStream, private val cryptor: () -> Cryptor?, priva
     @Volatile private var staleDroppedBytes = 0L
     @Volatile private var lastStaleLogMs = 0L
 
-    /** Blocks until a complete message is available. Throws on end of stream or a framing error. */
+    /** Blocks until a complete message is available. Throws on end of stream or a [FramingException]. */
     fun read(): AapMessage {
         while (true) {
             val channel = input.readUnsignedByte()
@@ -74,10 +77,29 @@ class FrameReader(input: InputStream, private val cryptor: () -> Cryptor?, priva
                 }
             }
 
+            if (channel in skipping) {
+                if (first) {
+                    skipping.remove(channel)
+                } else {
+                    if (last) skipping.remove(channel)
+                    continue
+                }
+            }
+
             val plain: ByteArray
             val plainLen: Int
             if (encrypted) {
-                val c = cryptor() ?: throw AapException("encrypted frame before TLS is up (ch=$channel)")
+                val c = cryptor()
+                if (c == null) {
+                    // Skip a message encrypted before TLS is up instead of
+                    // ending the session. It waits 250 ms for TLS first; here TLS comes up on this
+                    // very thread, between two reads, so there is nothing to wait for.
+                    log?.w("skipping a message encrypted before TLS is up (ch=$channel)")
+                    partial.remove(channel)?.let { buffered -= it.buf.size() }
+                    partialPlain.remove(channel)
+                    if (!last) skipping.add(channel)
+                    continue
+                }
                 plain = c.decrypt(payload, 0, size)
                 plainLen = plain.size
             } else {
@@ -94,7 +116,7 @@ class FrameReader(input: InputStream, private val cryptor: () -> Cryptor?, priva
                 partialPlain.remove(channel)
                 // Early reject on the announced size; the real guard is the received-bytes check below.
                 if (declaredTotal < 0 || declaredTotal > MAX_MESSAGE_SIZE) {
-                    throw AapException("declared message size $declaredTotal out of range (ch=$channel)")
+                    throw FramingException("declared message size $declaredTotal out of range (ch=$channel)")
                 }
                 val buf = ByteArrayOutputStream(minOf(plainLen * 4, declaredTotal))
                 val state = Partial(declaredTotal, buf)
@@ -103,7 +125,7 @@ class FrameReader(input: InputStream, private val cryptor: () -> Cryptor?, priva
                 if (encrypted) partialPlain.remove(channel) else partialPlain.add(channel)
                 continue
             }
-            val state = partial[channel] ?: throw AapException("continuation frame without a first frame (ch=$channel)")
+            val state = partial[channel] ?: throw FramingException("continuation frame without a first frame (ch=$channel)")
             appendFragment(channel, state, plain, plainLen)
             if (!encrypted) partialPlain.add(channel)
             if (last) {
@@ -122,8 +144,8 @@ class FrameReader(input: InputStream, private val cryptor: () -> Cryptor?, priva
         if (!drainStale) return
         val n = staleDroppedFrames
         if (n == 0L) return
-        staleDroppedFrames = 0L
-        println("I/aap: stale drain window closed — discarded $n frames / $staleDroppedBytes bytes of the previous session")
+        staleDroppedFrames = 0
+        log?.i("stale drain window closed — discarded $n frames / $staleDroppedBytes bytes of the previous session")
     }
 
     private fun staleDrop(channel: Int, size: Int, first: Boolean, last: Boolean) {
@@ -132,12 +154,12 @@ class FrameReader(input: InputStream, private val cryptor: () -> Cryptor?, priva
         val now = System.currentTimeMillis()
         if (now - lastStaleLogMs > 2_000L) {
             lastStaleLogMs = now
-            println(
-                "W/aap: discarding stale frame from the previous session " +
-                    "(ch=$channel size=$size first=$first last=$last; waiting for the fresh version request)",
-            )
+            log?.w("discarding stale frame from the previous session " +
+                "(ch=$channel size=$size first=$first last=$last; waiting for the fresh version request)")
         }
     }
+
+    private fun reached(): Boolean = reachedRef?.invoke() ?: true
 
     /**
      * Appends one fragment after checking the bytes actually received, so a head unit announcing a
@@ -155,7 +177,7 @@ class FrameReader(input: InputStream, private val cryptor: () -> Cryptor?, priva
             partial.clear()
             partialPlain.clear()
             buffered = 0
-            throw AapException("$error (ch=$channel)")
+            throw FramingException("$error (ch=$channel)")
         }
         state.buf.write(data, 0, len)
         buffered += len
@@ -167,21 +189,28 @@ class FrameReader(input: InputStream, private val cryptor: () -> Cryptor?, priva
         return AapMessage(channel, Frame.isControl(flags), encrypted, id, data, 2, len - 2)
     }
 
-    private fun reached(): Boolean = reachedRef?.invoke() ?: true
-
     private companion object {
-        /** Upper bound of a reassembled message; a larger declared total is a protocol violation. */
+        /** Upper bound on a reassembled message; a larger declared total is a protocol violation. */
         const val MAX_MESSAGE_SIZE = 8 * 1024 * 1024
 
-        /** Upper bound of the bytes received for all partial messages open at once, across channels. */
+        /** Upper bound on the bytes received for all partial messages open at once, across channels. */
         const val MAX_BUFFERED = 2L * MAX_MESSAGE_SIZE
     }
 }
+
+/** The head unit broke the framing: the stream can't be read any further. */
+class FramingException(message: String) : AapException(message)
 
 /**
  * Splits messages into frames, encrypting each chunk when needed, and writes them.
  * Fragments of one message are written back to back: some head units can't reassemble
  * interleaved fragments, so we never interleave on output.
+ *
+ * Each frame is flushed on its own, so that over USB every frame is exactly one bulk transfer,
+ * as with the official phone. Head units such as Hyundai/Kia (Mobis) parse one AAP frame per
+ * transfer: when a fragmented message's frames were coalesced into one write, the kernel split it
+ * into 16 KiB transfers regardless of frame boundaries, and the head unit stopped reading and
+ * reset USB on the first message over [Frame.MAX_PAYLOAD] bytes (usually the first real video frame).
  */
 class FrameWriter(output: OutputStream, private val cryptor: () -> Cryptor?) {
     private val output = output
@@ -233,8 +262,8 @@ class FrameWriter(output: OutputStream, private val cryptor: () -> Cryptor?) {
                 output.write(frame, 0, p)
                 output.write(body, bodyOff, bodyLen)
             }
+            output.flush() // one frame per write, see the class comment
             offset += chunk
         } while (offset < length)
-        output.flush()
     }
 }
