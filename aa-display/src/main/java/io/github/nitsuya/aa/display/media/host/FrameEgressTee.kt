@@ -195,7 +195,7 @@ class FrameEgressTee {
                     if (pumpHandler === handler) pumpHandler = null
                 }
             },
-            "carplay-tee-pump",
+            "host-tee-pump",
         ).apply {
             isDaemon = true
             priority = Thread.MAX_PRIORITY

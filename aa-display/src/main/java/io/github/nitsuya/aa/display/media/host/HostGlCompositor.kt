@@ -263,7 +263,7 @@ class HostGlCompositor(
     fun start(paneWidth: Int, paneHeight: Int, densityDpi: Int = 160) {
         if (!running.compareAndSet(false, true)) return
         this.densityDpi = densityDpi.coerceAtLeast(1)
-        val thread = HandlerThread("carplay-gl-compose", Thread.MAX_PRIORITY).also { it.start() }
+        val thread = HandlerThread("host-gl-compose", Thread.MAX_PRIORITY).also { it.start() }
         // 兜底：HandlerThread 无自有 UEH 时，一次未接住的抛错会走默认 handler
         // (KillApplicationHandler) → 整个 AADisplay 进程被杀，画面 + 声音全没。
         // 这里只记日志，代价是这一路画面停摆（下次 SETUP / GL 事件可重建）。

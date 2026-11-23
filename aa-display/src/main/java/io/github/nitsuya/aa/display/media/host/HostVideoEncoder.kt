@@ -171,9 +171,9 @@ class HostVideoEncoder(
             // Invalidate any stranded converter loop from a prior run (see [converterGen]).
             converterGen++
             val gen = converterGen
-            converterThread = thread(name = "carplay-avc-convert", isDaemon = true) { converterLoop(encoder, gen) }
+            converterThread = thread(name = "host-avc-convert", isDaemon = true) { converterLoop(encoder, gen) }
         }
-        thread(name = "carplay-avc-drain", isDaemon = true) { drainLoop(encoder) }
+        thread(name = "host-avc-drain", isDaemon = true) { drainLoop(encoder) }
         Log.i(
             HostEncodeConsts.TAG,
             "AVC encoder ${this.width}x${this.height}@${this.fps}fps " +

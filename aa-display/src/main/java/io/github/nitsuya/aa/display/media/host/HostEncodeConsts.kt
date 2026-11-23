@@ -5,7 +5,12 @@ package io.github.nitsuya.aa.display.media.host
  * Protocol-only constants stay in [io.github.nitsuya.aa.display.carplay.HostEncodeConsts].
  */
 object HostEncodeConsts {
-    /** Keep historical log tag so existing filters still match. */
+    /**
+     * Deliberately kept historical (both AAP and CarPlay render through this stack, and the
+     * documented log baselines / user filters match this tag). Do **not** use this tag — or
+     * the `host-*` thread names — to identify the egress channel; identify it via
+     * `AAD_Aap` / `AADisplay_ChannelOrch` / `AADisplay_Egress` logs instead.
+     */
     const val TAG = "AADisplay_CarPlay"
 
     /** Default test / fallback encode size before HU negotiates. */

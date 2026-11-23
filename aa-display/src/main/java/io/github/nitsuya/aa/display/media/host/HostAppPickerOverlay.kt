@@ -68,10 +68,10 @@ object HostAppPickerOverlay {
     private val visible = AtomicBoolean(false)
     private val loadGeneration = AtomicInteger(0)
     private val loadExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "carplay-app-picker").apply { isDaemon = true }
+        Thread(r, "host-app-picker").apply { isDaemon = true }
     }
     private val launchExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "carplay-app-picker-launch").apply { isDaemon = true }
+        Thread(r, "host-app-picker-launch").apply { isDaemon = true }
     }
 
     @Volatile
